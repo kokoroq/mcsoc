@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.sh text eol=lf
+packages/bin/* text eol=lf
+packages/docker/image/common/* text eol=lf

@@ -1,0 +1,141 @@
+#!/bin/bash
+# Fake "docker" for the MCSOC test suite (no real Docker needed).
+# State lives in $FAKE_DOCKER_DIR (default /tmp/fd):
+#   NAME.state      created|running|exited        NAME.server   (exists = Minecraft server running)
+#   NAME.image      image id the container was created from
+#   NAME.console    commands sent with "mcsoc-ctl send"
+#   vol.NAME + volcontent.NAME/    legacy Docker volume (for migrate)
+#   img.ED.id / img.ED.labels      shared image of an edition (absent = not built)
+#   img.ED.tags                    dated tags of the image (for pruning)
+#   pending_updates                number printed by "apt-get -s upgrade" (default 0)
+#   apt_unreachable                (exists) apt cannot reach the network
+#   build_fail                     (exists) "docker build" fails
+# Actions that need root inside a real container (permission repair, volume copy) are
+# done by tests/shim/root-agent.sh, which the test runner starts as root.
+umask 000   # several test users share the state files
+FD="${FAKE_DOCKER_DIR:-/tmp/fd}"
+mkdir -p "$FD" "$FD/rootreq"; chmod 777 "$FD" "$FD/rootreq" 2>/dev/null   # no sticky bit: users delete each other's files
+echo "docker $*" >> "$FD/calls.log"
+
+edition_of () { case "$1" in *java*) echo java ;; *be*) echo be ;; esac; }   # from an image ref / path
+img_ref_ed () { case "$1" in mcsoc/java:*) echo java ;; mcsoc/be:*) echo be ;; esac; }
+
+# ask the root agent to do something that a root container would do
+root_do () { # OP ARGS...
+    local id="$$.$RANDOM" i
+    printf '%s\n' "$@" > "$FD/rootreq/$id.req"
+    for ((i = 0; i < ${FAKE_ROOT_TIMEOUT:-30} * 20; i++)); do
+        if [ -f "$FD/rootreq/$id.done" ]; then local rc; rc=$(cat "$FD/rootreq/$id.done"); rm -f "$FD/rootreq/$id.done"; return "$rc"; fi
+        sleep 0.05
+    done
+    echo "fake docker: the root agent does not answer" >&2; return 1
+}
+
+case "$1" in
+  container)
+           # "docker container inspect": containers only. Like the real CLI, a missing object
+           # prints an empty line to stdout (with --format) and exits 1.
+           shift; [ "$1" = inspect ] || exit 0
+           n="${!#}"; [ -f "$FD/$n.state" ] || { echo; exit 1; }
+           case "$*" in
+             *State.Status*) cat "$FD/$n.state" ;;
+             *Image*)        cat "$FD/$n.image" 2>/dev/null || echo "sha256:0000000000000000000000000000000000000000000000000000000000000000" ;;
+           esac ;;
+  inspect)
+           # Plain "docker inspect" matches images, volumes and networks too. MCSOC must never
+           # use it: record the call (the tests fail if the log exists) and answer wrongly for a
+           # volume, like the real CLI does.
+           echo "$*" >> "$FD/untyped_inspect.log"
+           n="${!#}"
+           [ -f "$FD/vol.$n" ] && { echo; exit 0; }
+           [ -f "$FD/$n.state" ] || { echo; exit 1; }
+           case "$*" in *State.Status*) cat "$FD/$n.state" ;; esac ;;
+  image)
+           [ "$2" = inspect ] || exit 0
+           ed=$(img_ref_ed "${!#}"); [ -n "$ed" ] && [ -f "$FD/img.$ed.id" ] || exit 1
+           case "$*" in
+             *Labels*) cat "$FD/img.$ed.labels" ;;
+             *.Id*)    cat "$FD/img.$ed.id" ;;
+           esac ;;
+  build)
+           [ -f "$FD/build_fail" ] && { echo "fake docker: build failed" >&2; exit 1; }
+           ed=""; uid=""; gid=""; nocache=0; args=("$@")
+           for ((i=0;i<${#args[@]};i++)); do
+             case "${args[$i]}" in
+               -f)           ed=$(edition_of "${args[$((i+1))]}") ;;
+               --no-cache)   nocache=1 ;;
+               --build-arg)  case "${args[$((i+1))]}" in MCSOC_UID=*) uid="${args[$((i+1))]#MCSOC_UID=}" ;; MCSOC_GID=*) gid="${args[$((i+1))]#MCSOC_GID=}" ;; esac ;;
+             esac
+           done
+           [ -n "$ed" ] || exit 1
+           n=$(( $(cat "$FD/build_counter" 2>/dev/null || echo 0) + 1 )); echo $n > "$FD/build_counter"
+           printf 'sha256:%064x\n' "$n" > "$FD/img.$ed.id"
+           echo "$uid:$gid" > "$FD/img.$ed.labels"
+           echo "build $ed uid=$uid gid=$gid nocache=$nocache" >> "$FD/builds.log"
+           day=$(date +%Y%m%d); grep -qx "$day" "$FD/img.$ed.tags" 2>/dev/null || echo "$day" >> "$FD/img.$ed.tags" ;;
+  volume)  [ -f "$FD/vol.$3" ]; exit $? ;;
+  exec)    n="$2"
+           case "$3" in
+             mcsoc-ctl)
+               case "$4" in
+                 running)     [ -f "$FD/$n.server" ]; exit $? ;;
+                 stop)        rm -f "$FD/$n.server" ;;
+                 start)       touch "$FD/$n.server" ;;
+                 send)        echo "send: $5" >> "$FD/$n.console" ;;
+                 save-hold)   echo "save-hold" >> "$FD/$n.console"
+                              [ -f "$FD/$n.hold_unconfirmed" ] && exit 3
+                              [ -f "$FD/$n.bedrock" ] && echo "MyWorld/db/000005.ldb:4, MyWorld/level.dat:3" ;;
+                 save-resume) echo "save-resume" >> "$FD/$n.console" ;;
+               esac ;;
+             pgrep) exit 1 ;;
+           esac ;;
+  compose) args=("$@"); p=""; sub=""; ed=""
+           for ((i=0;i<${#args[@]};i++)); do
+             [ "${args[$i]}" = "-p" ] && p="${args[$((i+1))]}"
+             [ "${args[$i]}" = "-f" ] && ed=$(edition_of "$(basename "${args[$((i+1))]}")")
+             case "${args[$i]}" in up|down) sub="${args[$i]}" ;; esac
+           done
+           n="${p#pj-}"; [ -z "$p" ] && n=$(basename "$PWD")
+           if [ "$sub" = up ]; then
+             if [[ " $* " == *" --force-recreate "* ]] || [ ! -f "$FD/$n.state" ]; then
+               echo created > "$FD/$n.state"; rm -f "$FD/$n.server"
+               [ -n "$ed" ] && [ -f "$FD/img.$ed.id" ] && cp "$FD/img.$ed.id" "$FD/$n.image"
+             fi
+           elif [ "$sub" = down ]; then rm -f "$FD/$n.state" "$FD/$n.server" "$FD/$n.image"; fi ;;
+  start)   echo running > "$FD/$2.state"; touch "$FD/$2.server" ;;
+  stop)    shift; [ "$1" = "-t" ] && shift 2; echo exited > "$FD/$1.state"; rm -f "$FD/$1.server" ;;
+  run)     args=("$@"); vols=(); envs=()
+           for ((i=0;i<${#args[@]};i++)); do
+             case "${args[$i]}" in -v) vols+=("${args[$((i+1))]}") ;; -e) envs+=("${args[$((i+1))]}") ;; esac
+           done
+           all="$*"
+           if [[ "$all" == *apt-get* ]]; then                 # image_pending_updates
+             [ -f "$FD/apt_unreachable" ] && exit 1
+             cat "$FD/pending_updates" 2>/dev/null || echo 0; exit 0
+           fi
+           if [[ "$all" == *"chgrp -R"* ]]; then               # fix_perms_root: runs as root in the container
+             path="${vols[0]%%:*}"; gid=""; for e in "${envs[@]}"; do case "$e" in MCSOC_GID=*) gid="${e#MCSOC_GID=}" ;; esac; done
+             root_do fixperms "$path" "$gid"; exit $?
+           fi
+           if [[ "$all" == *"cp -a /from/."* ]]; then           # migrate: copy the volume, chown to the service account
+             src=""; dst=""; for v in "${vols[@]}"; do case "$v" in *:/from:ro) src="${v%%:*}" ;; *:/to) dst="${v%%:*}" ;; esac; done
+             ids=$(sed -nE 's/.*chown -R ([0-9]+:[0-9]+) .*/\1/p' <<<"$all")
+             [ -d "$FD/volcontent.$src" ] || exit 1
+             root_do copyvol "$FD/volcontent.$src" "$dst" "$ids"; exit $?
+           fi ;;
+  ps)      # what the OLD 1.1.x prerm looks at: "docker ps -a" (header + containers) and "docker ps -q" (running ones)
+           case "$*" in
+             *-q*) for f in "$FD"/*.state; do [ -f "$f" ] && grep -q running "$f" && basename "$f" .state; done ;;
+             *)    echo "CONTAINER ID   NAMES"; for f in "$FD"/*.state; do [ -f "$f" ] && echo "id   $(basename "$f" .state)"; done ;;
+           esac ;;
+  images)  case "$*" in
+             *java*) echo "mcsoc/java:latest"; sed 's#^#mcsoc/java:#' "$FD/img.java.tags" 2>/dev/null ;;
+             *be*)   echo "mcsoc/be:latest";   sed 's#^#mcsoc/be:#' "$FD/img.be.tags" 2>/dev/null ;;
+             *)      echo "mcsoc/java:latest"; echo "mcsoc/be:latest"; echo "ubuntu:26.04" ;;
+           esac ;;
+  rmi)     for t in "${@:2}"; do ed=$(img_ref_ed "$t"); [ -n "$ed" ] && sed -i "\#^${t##*:}\$#d" "$FD/img.$ed.tags" 2>/dev/null; done
+           echo "rmi $*" >> "$FD/rmi.log" ;;
+  update)  echo "update $*" >> "$FD/updates.log" ;;
+  *)       : ;;
+esac
+exit 0

@@ -1,0 +1,55 @@
+mcsoc (1.2.0-1) noble; urgency=medium
+
+  * Container architecture: one shared runtime image per edition
+    (mcsoc/java, mcsoc/be) instead of an image per server. The Minecraft data
+    lives on the host (/var/lib/mcsoc/data/NAME, bind mount), so a container
+    can be removed and re-created at any time. New commands: image, recreate,
+    migrate, set, fix-perms. Containers of 1.1.x are converted with
+    "mcsoc migrate" (the old Docker volumes are kept).
+  * Container user: the server runs as the user "mcsoc" inside the container
+    (same uid/gid as the host service account, recorded as image labels; an
+    image built for another account is rebuilt automatically). Graceful stop
+    on "docker stop" / host shutdown. One operation at a time per container.
+  * Access control: only root and the members of the "mcsoc" group can run
+    mcsoc. The installing user is added to the "mcsoc" and "docker" groups.
+  * Permissions: everything MCSOC creates is usable by all members of the
+    "mcsoc" group (files 660, directories 2770). The Minecraft server creates
+    files with modes of its own (LevelDB: 0755/0644) that belong to the
+    service account, which made other operators fail with "Permission
+    denied". MCSOC repairs them (throw-away root container) before it
+    deletes, updates or backs up a server; "mcsoc cache-clear" repairs and
+    retries, and reports an error if files remain. The upgrade from 1.1.x
+    hands the existing files to the service account and the group.
+  * Scheduled backup: one /etc/cron.d/mcsoc entry and a database driven
+    dispatcher replace the per-user crontab entries (removed on upgrade).
+  * INSTANT backup is consistent (save-off / save-all flush for Java,
+    save hold / save query for Bedrock).
+  * New: scheduled container image update (OS / Java security updates):
+    weekly, only when package updates are available, per container
+    ("mcsoc set NAME imageupdate enable", "mcsoc image update [--force]").
+    Containers of 1.1.x stay disabled. Settings: IMAGE_UPDATE_* in user.conf.
+  * "mcsoc rmi" is now "mcsoc image rm". It removed every Docker image of the
+    host; now only the MCSOC images.
+  * The version is written only in debian/changelog (generated into
+    /opt/mcsoc/VERSION at build time); /etc/mcsoc/mcsoc.conf is removed.
+  * prerm/postrm no longer delete containers or Minecraft data (purge keeps
+    the worlds and the backups).
+  * Fix: "mcsoc com" truncated multi-word Minecraft commands.
+  * Fix: mcsocremote re-parsed its arguments on the remote shell.
+  * License: MIT. README rewritten.
+
+ -- kokoroq <85012304+kokoroq@users.noreply.github.com>  Fri, 04 Dec 2026 06:32:25 +0900
+
+mcsoc (1.1.1-1) noble; urgency=medium
+
+  * Fix release. <Fix update script>
+  * Fix README. 
+
+ -- kokoroq <85012304+kokoroq@users.noreply.github.com>  Sun, 04 Oct 2026 10:51:48 +0900
+
+mcsoc (1.1.0-1) noble; urgency=medium
+
+  * Fix release.  <Support for Ubuntu 26.04 and OpenJDK 25>
+  * Add MCSOC Remote Control Client
+
+ -- kokoroq <85012304+kokoroq@users.noreply.github.com>  Sun, 04 Oct 2026 10:48:55 +0900

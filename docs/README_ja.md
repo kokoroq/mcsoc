@@ -9,159 +9,152 @@
 #
 #
 #
-#                                               VERSION: 1.0
 ########################################################################
 -->
 
-# MCSOC     : A management tool of Minecraft server for Container
+<div align="center">
 
-**MCSOC**は、コンテナベースで実行されるMinecraftサーバー(Bedrock / Java)を管理するコマンドラインツールです。
+# MCSOC tool
 
-- **マルチサーバー** : 1つのインスタンスで複数のMinecraftサーバーを同時に起動
-- **容易な管理** : サーバーの作成、削除やステータスの確認などサーバーの管理面をコマンド一つで実行
-- **バックアップ** : 自動もしくは手動で簡単バックアップ。サーバーのリストアもコマンドで可能
-<br>
+**コンテナでMinecraftサーバーを運用・管理**
 
-# Support Minecraft version
+複数のMinecraftサーバー (Bedrock / Java) の作成、バックアップ、更新、運用を、それぞれ1つのコマンドでコンテナ上で行うコマンドラインツール
+
+[概要](#概要) / 
+[主な機能](#主な機能) / 
+[インストール](#インストール) / 
+[使い方](./usage_ja.md) / 
+[開発](./development_ja.md) / 
+
+</div>
+
+---
+
+## 概要
+
+**MCSOC** (Minecraft Complex Server Operator for Container) は、Minecraftサーバーを1台につき1つのコンテナで動かします。コンテナは、同じエディションのすべてのサーバーで共有するランタイムイメージから作成されます。Minecraftのデータはホスト上に保存されるため、コンテナ内のソフトウェアを更新するときなど、コンテナをいつでも削除・再作成できます。バックアップ、アップデート、コンテナ内ソフトウェアの週次更新はMCSOCが自動で実行します。
+
+> [!NOTE]
+> Minecraft サーバーを作成すると、[Minecraft EULA](https://aka.ms/MinecraftEULA)に同意したものとみなされます。  
+> MicrosoftおよびMinecraftはMicrosoftグループ企業の商標です。本ソフトウェアは独立したプロジェクトであり、Microsoftとは提携・承認・後援の関係にありません。
+
+## 主な機能
+
+| 機能 | 説明 |
+|---|---|
+| 複数サーバー | 1つのインスタンス上で複数のMinecraftサーバー (Bedrock / Java) を同時に実行。1サーバーにつき1コンテナ |
+| 簡単な管理 | サーバーの作成・起動・停止・削除、状態確認、Minecraftコマンドの送信を、それぞれ1つのコマンドで実行 |
+| 共有コンテナイメージ | エディションごとに1つのランタイムイメージ (`mcsoc/java`, `mcsoc/be`) を全コンテナで共有。OS・Java・tmuxのみを含み、Minecraftのデータは含まない |
+| データはホスト上 | 各サーバーのデータは`/var/lib/mcsoc/data/NAME`に保存され、コンテナへbind mount。コンテナの削除・再作成でデータには触れない |
+| 週次のソフトウェア更新 | コンテナ内のOS / Javaを毎週更新。更新がある場合のみ、有効にしたコンテナだけが対象 |
+| バックアップ | **FULL** (サーバーを停止) と **INSTANT** (サーバーは動作したまま、先にワールドを保存) を手動またはスケジュールで実行。FULLバックアップは`mcsoc create`で復元可能 |
+| サーバーアプリケーションの更新 | Minecraftサーバーアプリケーションをインターネットまたはローカルファイルから更新。旧サーバーのコピーを保持 |
+| 複数のオペレータ | rootと`mcsoc`グループのメンバーがMCSOCを操作可能。MCSOCのファイルはすべてグループ全員が利用可能 |
+| リモート操作 | `mcsocremote`でSSH経由で他のホストのコマンドを実行 |
+
+## 動作の仕組み
+
+```mermaid
+flowchart LR
+    A[オペレータ\nroot / mcsocグループ] -->|mcsocコマンド| B[MCSOCスクリプト]
+    C[cron.d\n10分ごと] -->|スケジューラ| B
+    B -->|docker compose| D[コンテナ\nユーザー mcsoc]
+    B -->|ビルド / 更新| E[共有イメージ\nmcsoc/java / mcsoc/be]
+    E -.->|から作成| D
+    D <-->|bind mount| F[ホスト上のデータ\n/var/lib/mcsoc/data/NAME]
+    B -->|tar| G[バックアップ\n/backup/ms]
+```
+
+1. `mcsoc`を実行できるのはrootと`mcsoc`グループのメンバーのみ。サーバーは1台ごとに、そのエディションの共有イメージから作成した1つのコンテナ
+2. コンテナ内の`mcsoc`ユーザーは、ホストの`mcsoc`サービスアカウントと同じuid/gidを持つため、データディレクトリのファイルはコンテナの内外で同じユーザーのもの
+3. データはホストの`/var/lib/mcsoc/data/NAME`にあり、バックアップ・更新・復元はこのディレクトリに対して行う。コンテナを削除してもデータは残る
+4. `/etc/cron.d/mcsoc`の1つのエントリが10分ごとにディスパッチャを実行。データベースから各サーバーのスケジュールを読み、実行時刻になったバックアップと週次のイメージ更新を開始
+5. コンテナを停止すると (`mcsoc stop`、`docker stop`、ホストのシャットダウン)、先にMinecraftサーバーの`stop`コマンドで停止するため、ワールドは保存される
+
+## 動作要件
+
+**ホスト OS**
+- Ubuntu 22.04 / 24.04 / 26.04
+
+**依存パッケージ**
+- [Docker](https://www.docker.com/) (Composeプラグイン含む)
+- unzip, wget, cron, SQLite
+
+> [!IMPORTANT]
+> Dockerがない場合は依存関係 (`docker.io`) として自動でインストールされます。事前にDocker公式リポジトリから導入することを推奨します。
+
+**対応するMinecraftのバージョン**
 - 26.X
 - 1.21.X
 
-# Requirement
+## インストール
 
-### Operating System
-- Linux
-    - The list is confirmed OS
-        - Ubuntu 22.04
-        - Ubuntu 24.04
-        - Ubuntu 26.04
+### ビルド済みパッケージを使う
 
-### Packages :
-- Docker
-- unzip
-- wget
-- cron
-- SQLite
-
-[Docker](https://www.docker.com/)はMCSOCインストールスクリプトを実行する前にインストールしてください。
-> [!IMPORTANT]
-> Docker公式リポジトリからのインストールを推奨します。
-<br>
-
-# Installation
-
-- ダウンロードしたMCSOCのディレクトリ内にある`install_mcsoc.sh`を使用します。
-
-- `apt`を使用して、MCSOCをインストールします。<br>
-パッケージをインストールする前に、Dockerがインストールされているか確認してください。
+[Releases](../../../releases)から`.deb`パッケージをダウンロードしてインストールします。
 
 ```bash
-apt update
-apt install ./mcsoc_X.X.X-1_all.deb
-```
-<br>
-
-# Usage
-
-サービスは`mcsoc`コマンドを通じて提供されます。<br><br>
-
-- Minecraftサーバーを作成する際は`mcsoc create`コマンドを実行し、画面の指示に従って作成を進めてください。<br>
-その際、**Minecraftサーバーのアプリケーション**またはMCSOCで作成された**バックアップデータ**のパスを指定してください。<br>
-
-例: Java Editionをインストールする場合
-```bash:
-mcsoc create java /tmp/server.jar
-```
-<br>
-
-例: Bedrock Editionをインストールする場合
-```bash:
-mcsoc create be /tmp/bedrock-server-X.XX.XX.XX.zip
-```
-<br>
-
-- 作成したサーバーを起動するには、コンテナ名を指定して`mcsoc start`コマンドを使用します。
-```bash:
-mcsoc start my_server
-```
-<br>
-
-- 起動しているサーバーを停止するには、コンテナ名を指定して`mcsoc stop`コマンドを使用します。
-```bash:
-mcsoc stop my_server
-```
-<br>
-
-- 作成したサーバーを削除するには、コンテナ名を指定して`mcsoc rm`コマンドを使用します。
-```bash:
-mcsoc rm my_server
-```
-<br>
-
-### Function
-
-- サーバーでMinecraftコマンドを実行するには、`mcsoc com`コマンドを使用します。
-```bash:
-mcsoc com my_server "say HELLO!"
-```
-<br>
-
-### Backup
-
-- MCSOCのバックアップは2種類の方法があります。
-    - **FULL**: サーバーのすべてのデータをバックアップします。バックアップ時、サーバーは停止します。
-    - **INSTANT**: サーバーの最低限のデータをバックアップします。バックアップ時、サーバーは停止しません。
-        - `mcsoc create`コマンドでサポートされるバックアップデータは**FULL**のみです。
-<br>
-
-- 手動でバックアップするには`mcsoc backup`コマンドを使用します。
-```bash:
-mcsoc backup full my_server
+sudo apt update
+sudo apt install ./mcsoc_X.X.X-1_all.deb
 ```
 
-- サーバー作成時に定期的なバックアップを設定することもできます。バックアップは、サーバー数に応じて以下のルールに従い実行されます。
-    - **FULL**:  週1回 / 6時～7時の間で1回実行
-    - **INSTANT**: 毎日 / 3時～5時50分の間で1回実行
-<br>
-
-### Status
-- MCSOCのステータスを確認するには`mcsoc -s`コマンドを使用します。
-```bash:
-mcsoc -s
-```
-- 作成したサーバーの詳細情報を確認するには`mcsoc info`コマンドを使用します。
-```bash:
-mcsoc info
-```
-
-### Help
-- `mcsoc`コマンドに関する詳細は、ヘルプを確認してください。
-```bash:
-mcsoc -h
-```
-<br>
-
-# Upgrade
-
-- MCSOCのバージョンをアップグレードするには、`dpkg`を使用します。
+### ソースからビルドする
 
 ```bash
-dpkg -i ./mcsoc_X.X.X-1_all.deb
+# リポジトリをクローン
+git clone https://github.com/kokoroq/mcsoc.git
+cd mcsoc
+
+# ビルドツールのインストールとビルド
+sudo apt install debhelper dpkg-dev
+dpkg-buildpackage -us -uc -b
 ```
-<br>
 
-# Uninstallation
+パッケージは1つ上のディレクトリに作成されます (`../mcsoc_X.X.X-1_all.deb`)。
 
-- MCSOCをアンインストールするには、`apt`を使用します。
+### 実行できるユーザー
+
+- `mcsoc` / `mcsocremote`を実行できるのは、**root**と**`mcsoc`グループ**のメンバーのみです (`-h`と`-v`は誰でも可)。
+- インストールを実行したユーザーは、自動的に`mcsoc`と`docker`グループに追加されます。反映には**再ログイン**(または`newgrp mcsoc`)が必要です。
+- 別のオペレータを追加する場合:
 
 ```bash
-apt purge mcsoc
+sudo usermod -aG mcsoc,docker ユーザー名
 ```
 
-# Support
+詳細 (ファイルの所有者とパーミッション、`mcsoc fix-perms`): [使い方](./usage_ja.md#権限)
 
-Contact: kokoroq
+### MCSOC 1.1.xからのアップグレード
 
-# License
+- v1.1.xより前のバージョンからv1.2.0以降へのアップグレードはサポートされていません。
+- v1.1.xより前のバージョンを使用している場合は、Minecraftサーバーを保存した後、コンテナを削除し`mcsoc`をアンインストールして、v1.2.0以降の`mcsoc`を新規インストールしてください。
 
-MCSOC is distributed under `BSD License`. See [LICENSE](../LICENSE)  
-Microsoft and Minecraft are trademarks of the Microsoft group of companies. This software is an independent project and is not affiliated with, endorsed by, or sponsored by Microsoft.
+### アンインストール
+
+```bash
+sudo apt remove mcsoc     # ツールのみ削除。コンテナとデータには触れません
+sudo apt purge mcsoc      # 設定も削除
+```
+
+- MCSOCを削除してもサーバーは停止・削除されません。コンテナは通常のDockerコンテナとして動き続けます。
+- **purgeはMinecraftデータとバックアップ** (`/var/lib/mcsoc/data`, `/backup/ms`) **を削除せず**、場所を表示します。不要になったら自分で削除してください。残すものがなければ`mcsoc`アカウントを含めすべて削除されます。
+- `mcsoc rm`もサーバーのデータを削除**しません**。`mcsoc cache-clear`を実行するまで`/var/lib/mcsoc/mcsoc_archive/old/`に退避されます。
+
+## ドキュメント
+
+| ドキュメント | 内容 |
+| --- | --- |
+| [使い方](./usage_ja.md) | コマンド、設定、バックアップ、コンテナ内ソフトウェアの更新、リモート操作、権限、ファイルとログ |
+| [開発](./development_ja.md) | プロジェクト構成、パッケージのビルド、バージョン、テスト |
+
+## 言語
+
+**[English](../README.md)**
+
+## ライセンス
+
+MCSOCは`MIT License`で配布されています。[LICENSE](../LICENSE)を参照してください。  
+
+<div align="center">
+Copyright © 2023 - present <a href="https://github.com/kokoroq">kokoroq</a>
+</div>

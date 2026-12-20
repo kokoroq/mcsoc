@@ -1,0 +1,47 @@
+    Usage: mcsoc [OPTION] [COMMAND]...
+
+    Minecraft Complex Server Operator for Container tools
+
+    < OPTIONS >
+        -s | --stat                                 Display current mcsoc & container status
+        -v (CONTAINER_NAME)                         Display MCSOC version
+                                                    If 'CONTAINER_NAME' is added, display Minecraft server version
+        -h                                          Display MCSOC help
+
+    < COMMAND >
+        create [be/java] FILE_PATH                  Create container (uses the shared runtime image)
+                                                        FILE_PATH : The full path to the server app or backup tar file
+        start CONTAINER_NAME                        Start container
+        stop CONTAINER_NAME                         Stop container
+        restart CONTAINER_NAME                      Restart container
+        rm CONTAINER_NAME / [all]                   Delete container (server data is moved to the trash directory)
+        recreate CONTAINER_NAME / [all]             Re-create container from the latest image (data is kept)
+        set CONTAINER_NAME [KEY VALUE]              Show / change settings
+                                                        mem SIZE | port PORT | autostart yes/no
+                                                        backup enable/disable | imageupdate enable/disable
+        image build [java|be|all] [--no-cache]      Build the shared runtime image (OS, Java ...)
+        image update [--force]                      Update the image now and re-create the containers that enabled
+                                                    the image update (also runs once a week by itself)
+        image rm                                    Delete unused MCSOC images
+        image ls                                    Display MCSOC images and the image used by each container
+        migrate CONTAINER_NAME / [all]              Migrate containers created by MCSOC 1.1.x or older
+        jump CONTAINER_NAME                         Connect to the container's shell
+        backup [full/instant] CONTAINER_NAME        Backup for container, add 'full' or 'instant' after 'backup'
+        update [online/FILE_PATH] CONTAINER_NAME    Update minecraft server application
+                                                        online : Download from the internet and update
+                                                        FILE_PATH : Update by specifying local update file
+        com CONTAINER_NAME "MC_COMMAND"             Send Minecraft command to the Minecraft Server
+                                                        MC_COMMAND : Minecraft command syntax
+        cache-clear                                 Delete all old archive files (including removed server data)
+        fix-perms [CONTAINER_NAME / all]            Repair the permissions of MCSOC files (all members of the group)
+        info                                        Display detailed container information
+
+    Examples:
+        mcsoc create java /tmp/server.jar           Create Java server of container
+        mcsoc start SAMPLE                          Start container
+        mcsoc backup full SAMPLE                    Full backup for container
+        mcsoc update ./server.jar SAMPLE            Update java server
+        mcsoc set SAMPLE mem 2G                     Change the memory of Java server
+        mcsoc set SAMPLE imageupdate enable         Update the container software every week
+
+    Only root and members of the 'mcsoc' group can run these commands.

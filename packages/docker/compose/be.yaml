@@ -1,0 +1,31 @@
+########################################################################
+# Minecraft Complex Server Operator for Container (MCSOC)
+#
+#                  Docker Compose (shared template)
+#                       Bedrock Edition
+#
+# ONE template for ALL Bedrock Edition servers. Nothing is built here:
+#   - image   : shared runtime image  mcsoc/be  (mcsoc image build be)
+#   - data    : host directory (bind mount) -> survives container removal
+#   - settings: per-server .env file passed with --env-file
+#
+# Used by MCSOC scripts like:
+#   docker compose -p pj-NAME -f be.yaml --env-file NAME/.env up ...
+########################################################################
+
+services:
+  msbe:
+    image: ${MCSOC_IMAGE:-mcsoc/be:latest}
+    pull_policy: never
+    container_name: ${CONTAINER_NAME:?CONTAINER_NAME is required}
+    hostname: ${CONTAINER_NAME}
+    init: true
+    user: "${MCSOC_UID:?MCSOC_UID is required}:${MCSOC_GID:?MCSOC_GID is required}"
+    restart: "${RESTART_PARAM:-no}"
+    stop_grace_period: 90s
+    ports:
+      - "${HOST_PORT:?HOST_PORT is required}:19132/udp"
+    environment:
+      TZ: "${MCSOC_TZ:-Asia/Tokyo}"
+    volumes:
+      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/be"

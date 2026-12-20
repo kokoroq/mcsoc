@@ -1,0 +1,1 @@
+rm_conffile /etc/mcsoc/mcsoc.conf 1.2.0~

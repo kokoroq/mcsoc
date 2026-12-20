@@ -1,191 +1,156 @@
 #!/bin/bash
-
 ########################################################################
 # Minecraft Complex Server Operator for Container (MCSOC)
 #
-# Copyright (c) 2023-2026 kokoroq. All rights reserved.
-#
+# Copyright (c) 2023-2026 kokoroq. Released under the MIT License.
 #
 #                       MCSOC Script
 #                      Backup container
 #
+#   Usage: backup_mcsoc.sh {full|instant} NAME
 #
-# PLEASE DO NOT EDIT
+#   The data lives on the host, so backups are made from the host
+#   directory (no "docker cp"). Archive names:
+#       minecraft_{java|be}_server_{full|instant}_backup_TIME.tar.gz
 #
-#                                               VERSION: 1.1.0
+#   FULL     stops the Minecraft server (the container keeps running)
+#   INSTANT  keeps the server running, but asks it to flush and pause
+#            saving while the files are copied (consistent copy)
 ########################################################################
 
-# read system files
-source /etc/mcsoc/.config/user.conf
+# shellcheck source=../lib/mcsoc_docker.sh
+source /opt/mcsoc/lib/mcsoc_docker.sh
+mc_init
 
-# Time
-TIME=`date "+%Y%m%d_%H%M%S"`
+KIND="$1"
+NAME="$2"
+TIME=$(date "+%Y%m%d_%H%M%S")
 
-# Set edition
-EDITION_NAME=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-select EDITION from container where NAME = "$2"
-END`
+[ -n "$NAME" ] || die "Usage: $0 {full|instant} NAME"
+container_exists "$NAME" || die "Not exist container: $NAME"
+lock_container "$NAME"
 
-# Set version
-VERSION_INFO=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-select VERSION from container where NAME = "$2"
-END`
+ED=$(edition_key "$NAME")
+VERSION_INFO=$(container_field "$NAME" VERSION)
+DATA_DIR="$MCSOC_DATA_ROOT/$NAME"
+[ -d "$DATA_DIR" ] || die "Data directory not found: $DATA_DIR (run 'mcsoc migrate $NAME' if this container was created by an older MCSOC)"
 
-# Set Memory
-MS_JAVA_MEM=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-select MEMORY from container where NAME = "$2"
-END`
-
-#----------------------------------#
-# Backup process
-#----------------------------------#
-
-#########################################
+#--------------------------------------------------------------------#
 # Full backup
-#########################################
+#--------------------------------------------------------------------#
 full_backup () {
-    echo "--- Full Backup for $1 container ---"
-    echo "[LOTATE]  Check & Delete Backup file lotate"
-    bkcount=`ls -1U /backup/ms/$1/full | wc -l`
-    if [ $bkcount -ge $FULL_BACKUP_ROTATE ]; then
-        ls -1U -tr /backup/ms/$1/full | head -1 | xargs -I {} rm -f /backup/ms/$1/full/{}
+    local bk_dir="$MCSOC_BACKUP_ROOT/$NAME/full" was_running=0 rc
+    local out_dir="minecraft_${ED}_server_full_backup_$TIME"
+    local out="$bk_dir/$out_dir.tar.gz"
+    echo "--- Full Backup for $NAME container ---"
+    mkdir -p "$bk_dir"
+
+    # Stop the Minecraft server (the container itself is left as it is)
+    if server_running "$NAME"; then
+        was_running=1
+        step STOP "Stop Minecraft server"
+        docker exec "$NAME" mcsoc-ctl stop "$BACKUP_ANNOUNCE_SECONDS" \
+            || die "Minecraft server did not stop. Backup aborted."
     fi
 
-    stopcount=0
+    step BACKUP "Start FULL backup"
+    fix_perms_root "$DATA_DIR"
+    echo "$VERSION_INFO" > "$DATA_DIR/version_info.txt"
+    tar -C "$MCSOC_DATA_ROOT" -czf "$out.part" \
+        --exclude='bedrock-server-*.zip' \
+        --transform "s,^$NAME/,$out_dir/," --transform "s,^$NAME\$,$out_dir," \
+        "$NAME"
+    rc=$?
 
-    # If the container is not running, start it
-    online=`docker inspect --format='{{.State.Status}}' $1`
-    if [ $online != "running" ]; then
-        echo "[START]   Start the $1 container..."
-        /usr/bin/mcsoc start $1 > /dev/null
-        stopcount=1
+    if [ $was_running -eq 1 ]; then
+        step RESTART "Restart Minecraft server!"
+        server_start "$NAME"
     fi
-
-    # Stop Minecraft server
-    echo "[STOP]    Stop Minecraft server"
-    docker exec -d $1 /usr/bin/tmux send-keys -t MCSV "say The Server stops after 10 seconds. Please SAVE immediately!" C-m
-    sleep 10
-    docker exec -d $1 /usr/bin/tmux send-keys -t MCSV "stop" C-m
-    sleep 10
-
-    
-    # Start full backup
-    echo "--- Duplicating ---"
-    echo "[BACKUP]  Start FULL backup"
-    if [ $EDITION_NAME = "Java" ]; then
-        FULLBK_DIR="minecraft_java_server_full_backup_$TIME"
-    else
-        FULLBK_DIR="minecraft_be_server_full_backup_$TIME"
+    if [ $rc -ne 0 ]; then
+        rm -f "$out.part"
+        die "Backup failed"
     fi
-    mkdir /backup/ms/$1/full/$FULLBK_DIR
-    if [ $EDITION_NAME = "Java" ]; then
-        docker cp -q $1:/opt/minecraft/java/. /backup/ms/$1/full/$FULLBK_DIR
-    else
-        docker cp -q $1:/opt/minecraft/be/. /backup/ms/$1/full/$FULLBK_DIR
-        rm -f /backup/ms/$1/full/$FULLBK_DIR/bedrock-server-*.zip
-    fi
+    mv "$out.part" "$out"
+    step ROTATE "Backup files: $(rotate_files "$bk_dir" '*.tar.gz' "$FULL_BACKUP_ROTATE") (max $FULL_BACKUP_ROTATE)"
 
-    if [ -e /backup/ms/$1/full/$FULLBK_DIR/version_info.txt ]; then
-        rm -f /backup/ms/$1/full/$FULLBK_DIR/version_info.txt
-    fi
-    touch /backup/ms/$1/full/$FULLBK_DIR/version_info.txt
-    echo $VERSION_INFO > /backup/ms/$1/full/$FULLBK_DIR/version_info.txt
-
-    tar -C /backup/ms/$1/full -zcf /backup/ms/$1/full/$FULLBK_DIR.tar.gz $FULLBK_DIR >/dev/null
-    rm -rf /backup/ms/$1/full/$FULLBK_DIR
-
-    # If the script shut down the Minecraft Server for backup, start it
-    if [ $online = "running" ]; then
-        echo "[Restart] Restart Minecraft server!"
-        if [ $EDITION_NAME = "Java" ]; then
-            docker exec -d $1 /usr/bin/tmux send-keys -t MCSV "java -Xmx${MS_JAVA_MEM} -Xms${MS_JAVA_MEM} -jar *.jar nogui" C-m
-        else
-            docker exec -d $1 /usr/bin/tmux send-keys -t MCSV "LD_LIBRARY_PATH=. ./bedrock_server" C-m
-        fi
-    fi
-
-    # If the script start the container, stop it
-    if [ $stopcount -eq 1 ]; then
-        echo "[STOP]    Stop the $1 container..."
-        docker stop $1 > /dev/null
-    fi
-    
-    # Finish
     echo "========================================================================="
-    echo "[DONE]    Finish FULL backup"
+    step DONE "Finish FULL backup: $out"
     echo "========================================================================="
 }
 
-#########################################
-# Instant backup
-#########################################
-instant_backup () {
-    echo "--- Instant Backup for $1 container ---"
-    echo "[LOTATE]  Check & Delete Backup file lotate"
-    bkcount=`ls -1U /backup/ms/$1/instant | wc -l`
-    if [ $bkcount -ge $INSTANT_BACKUP_ROTATE ]; then
-        ls -1U -tr /backup/ms/$1/instant | head -1 | xargs -I {} rm -f /backup/ms/$1/instant/{}
+#--------------------------------------------------------------------#
+# Instant backup (the server keeps running)
+#--------------------------------------------------------------------#
+HELD=0
+resume_world () {
+    if [ "$HELD" -eq 1 ]; then
+        HELD=0
+        docker exec "$NAME" mcsoc-ctl save-resume
     fi
+}
 
-    # If the container is not running, skip instant backup
-    online=`docker inspect --format='{{.State.Status}}' $1`
-    if [ $online != "running" ]; then
-        echo "[SKIP]    $1 is not running"
+# Bedrock: files may have grown while copying; cut them to the lengths reported
+# by "save query" (list: "path:length, path:length", relative to worlds/)
+truncate_to_query () { # TMP_DIR LIST
+    local item path len
+    local -a items
+    IFS=',' read -ra items <<< "$2"
+    for item in "${items[@]}"; do
+        item="${item# }"; path="${item%:*}"; len="${item##*:}"
+        [[ "$len" =~ ^[0-9]+$ ]] && [ -f "$1/worlds/$path" ] && truncate -s "$len" "$1/worlds/$path"
+    done
+}
+
+instant_backup () {
+    local bk_dir="$MCSOC_BACKUP_ROOT/$NAME/instant" tmp files f rc list="" hold_rc=1
+    local out_dir="minecraft_${ED}_server_instant_backup_$TIME"
+    echo "--- Instant Backup for $NAME container ---"
+    mkdir -p "$bk_dir"
+
+    if [ "$(container_state "$NAME")" != "running" ]; then
+        step SKIP "$NAME is not running"
         echo "Skip instant backup..."
         exit 0
     fi
 
-    # Start instant backup
-    echo "--- Duplicating ---"
-    echo "[BACKUP]  Start INSTANT backup"
-    if [ $EDITION_NAME = "Java" ]; then
-        INSTANTBK_DIR="minecraft_java_server_instant_backup_$TIME"
-    else
-        INSTANTBK_DIR="minecraft_be_server_instant_backup_$TIME"
+    # Flush the world and pause saving while the files are copied
+    trap resume_world EXIT INT TERM
+    if server_running "$NAME"; then
+        step HOLD "Flush the world and pause saving"
+        list=$(docker exec "$NAME" mcsoc-ctl save-hold)
+        hold_rc=$?
+        HELD=1
+        [ $hold_rc -eq 0 ] || warn "Could not confirm that the world is consistent (best effort backup)"
     fi
-    mkdir /backup/ms/$1/instant/$INSTANTBK_DIR
-    if [ $EDITION_NAME = "Java" ]; then
-        # whitelist.json
-        docker cp -q $1:/opt/minecraft/java/whitelist.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # banned-ips.json
-        docker cp -q $1:/opt/minecraft/java/banned-ips.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # banned-players.json
-        docker cp -q $1:/opt/minecraft/java/banned-players.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # server.properties
-        docker cp -q $1:/opt/minecraft/java/server.properties /backup/ms/$1/instant/$INSTANTBK_DIR
-        # ops.json
-        docker cp -q $1:/opt/minecraft/java/ops.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # usercache.json
-        docker cp -q $1:/opt/minecraft/java/usercache.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # worlds
-        docker cp -q $1:/opt/minecraft/java/world /backup/ms/$1/instant/$INSTANTBK_DIR
-        # logs
-        docker cp -q $1:/opt/minecraft/java/logs /backup/ms/$1/instant/$INSTANTBK_DIR
-    else
-        # allowlist.json
-        docker cp -q $1:/opt/minecraft/be/allowlist.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # Dedicated_Server.txt
-        docker cp -q $1:/opt/minecraft/be/Dedicated_Server.txt /backup/ms/$1/instant/$INSTANTBK_DIR
-        # packet-statistics.txt
-        docker cp -q $1:/opt/minecraft/be/packet-statistics.txt /backup/ms/$1/instant/$INSTANTBK_DIR
-        # server.properties
-        docker cp -q $1:/opt/minecraft/be/server.properties /backup/ms/$1/instant/$INSTANTBK_DIR
-        # valid_known_packes.json
-        docker cp -q $1:/opt/minecraft/be/valid_known_packs.json /backup/ms/$1/instant/$INSTANTBK_DIR
-        # worlds
-        docker cp -q $1:/opt/minecraft/be/worlds /backup/ms/$1/instant/$INSTANTBK_DIR
-    fi
-    tar -C /backup/ms/$1/instant -zcf /backup/ms/$1/instant/$INSTANTBK_DIR.tar.gz $INSTANTBK_DIR >/dev/null
-    rm -rf /backup/ms/$1/instant/$INSTANTBK_DIR
 
-    # Finish
+    step BACKUP "Start INSTANT backup"
+    fix_perms_root "$DATA_DIR"
+    if [ "$ED" = "java" ]; then
+        files="whitelist.json banned-ips.json banned-players.json server.properties ops.json usercache.json world logs"
+    else
+        files="allowlist.json Dedicated_Server.txt packet-statistics.txt server.properties valid_known_packs.json worlds"
+    fi
+    tmp="$bk_dir/$out_dir"
+    mkdir -p "$tmp"
+    for f in $files; do
+        [ -e "$DATA_DIR/$f" ] && cp -a "$DATA_DIR/$f" "$tmp/"
+    done
+    [ "$ED" = "be" ] && [ $hold_rc -eq 0 ] && [ -n "$list" ] && truncate_to_query "$tmp" "$list"
+
+    resume_world
+    tar -C "$bk_dir" -czf "$bk_dir/$out_dir.tar.gz" "$out_dir"
+    rc=$?
+    rm -rf "$tmp"
+    [ $rc -eq 0 ] || die "Backup failed"
+    step ROTATE "Backup files: $(rotate_files "$bk_dir" '*.tar.gz' "$INSTANT_BACKUP_ROTATE") (max $INSTANT_BACKUP_ROTATE)"
+
     echo "========================================================================="
-    echo "[DONE]    Finish INSTANT backup"
+    step DONE "Finish INSTANT backup"
     echo "========================================================================="
 }
 
-case $1 in
-    full ) full_backup $2 ;;
-    instant ) instant_backup $2 ;;
-    * ) echo "Invalid argument"; /usr/bin/mcsoc -h ;;
+case $KIND in
+    full )    full_backup ;;
+    instant ) instant_backup ;;
+    * )       die "Invalid argument. Usage: $0 {full|instant} NAME" ;;
 esac

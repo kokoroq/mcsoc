@@ -1,323 +1,240 @@
 #!/bin/bash
-
 ########################################################################
 # Minecraft Complex Server Operator for Container (MCSOC)
 #
-# Copyright (c) 2023-2026 kokoroq. All rights reserved.
+# Copyright (c) 2023-2026 kokoroq. Released under the MIT License.
 #
 #
 #                       MCSOC Script
 #                  Update Minecraft Server
 #
+#   Usage: update_mcsoc.sh -o NAME             (download from Internet)
+#          update_mcsoc.sh -f NAME FILE_PATH   (local file)
 #
-# PLEASE DO NOT EDIT
+#   This updates the Minecraft SERVER APPLICATION only. The data is on the
+#   host (bind mount), so no "docker cp" is needed and the container does
+#   not have to be running.
+#   To update the container software (OS / Java), use:
+#       mcsoc image build [java|be|all]  ->  mcsoc recreate NAME|all
 #
-#                                               VERSION: 1.0
 ########################################################################
 
-#       VARS        #
+# shellcheck source=../lib/mcsoc_docker.sh
+source /opt/mcsoc/lib/mcsoc_docker.sh
+mc_init
 
-DB="/var/lib/mcsoc/mcsoc.sqlite3"
-NEW_DIR="/tmp/new_server"
-
-# Set container name
-if [ ! -s /tmp/container_name.txt ]; then
-    echo "[ERROR] /tmp/container_name.txt not found"
-    exit 1
-fi
-CONTAINER_NAME=$(head -n 1 /tmp/container_name.txt)
-rm -f /tmp/container_name.txt
-# Escape single quotes for SQL
-SQL_NAME=${CONTAINER_NAME//\'/\'\'}
-
-# Set edition
-EDITION_NAME=$(sqlite3 "$DB" "select EDITION from container where NAME = '$SQL_NAME';")
-if [ "$EDITION_NAME" != "Bedrock" ] && [ "$EDITION_NAME" != "Java" ]; then
-    echo "[ERROR] Unknown edition for container: $CONTAINER_NAME"
-    exit 1
-fi
-
-if [ "$EDITION_NAME" = "Java" ]; then
-    APP_DIR="/opt/minecraft/java"
-else
-    APP_DIR="/opt/minecraft/be"
-fi
-
-# Always remove the temporary application dir on exit (success or failure)
+MODE="$1"
+CONTAINER_NAME="$2"
+LOCAL_PATH="$3"
+NEW_DIR=$(mktemp -d /tmp/mcsoc_new_server.XXXXXX)
 trap 'rm -rf "$NEW_DIR"' EXIT
 
-#####################
-
-#     Helpers       #
-
-# Number of running server processes inside the container
-count_server_procs () {
-    local n
-    if [ "$EDITION_NAME" = "Bedrock" ]; then
-        n=$(docker exec "$CONTAINER_NAME" /bin/bash -c "ps ax | grep '[b]edrock_server' | wc -l")
-    else
-        n=$(docker exec "$CONTAINER_NAME" /bin/bash -c "ps ax | grep '[j]ava' | wc -l")
-    fi
-    echo "${n:-0}"
-}
-
-start_server () {
-    if [ "$EDITION_NAME" = "Bedrock" ]; then
-        docker exec "$CONTAINER_NAME" /usr/bin/tmux send-keys -t MCSV "cd $APP_DIR && LD_LIBRARY_PATH=. ./bedrock_server" C-m
-    else
-        MS_JAVA_MEM=$(sqlite3 "$DB" "select MEMORY from container where NAME = '$SQL_NAME';")
-        docker exec "$CONTAINER_NAME" /usr/bin/tmux send-keys -t MCSV "cd $APP_DIR && java -Xmx${MS_JAVA_MEM} -Xms${MS_JAVA_MEM} -jar *.jar nogui" C-m
-    fi
-}
-
-# Abort the update. Restart the (still untouched) old server if it was running.
-abort_update () {
-    echo "[ERROR] $1"
-    echo "Update aborted."
-    if [ "${online2:-0}" -ge 1 ]; then
-        echo "- Restart Minecraft server"
-        start_server
-    fi
-    exit 1
-}
-
-check_version () {
-    if [[ ! "$1" =~ ^[A-Za-z0-9._-]+$ ]]; then
-        echo "[ERROR] Invalid version string: '$1'"
-        exit 1
-    fi
-}
+[ -n "$CONTAINER_NAME" ] || die "Usage: $0 {-o NAME | -f NAME FILE_PATH}"
+container_exists "$CONTAINER_NAME" || die "Not exist container: $CONTAINER_NAME"
+lock_container "$CONTAINER_NAME"
+ED=$(edition_key "$CONTAINER_NAME")
+DATA_DIR="$MCSOC_DATA_ROOT/$CONTAINER_NAME"
+[ -d "$DATA_DIR" ] || die "Data directory not found: $DATA_DIR (run 'mcsoc migrate $CONTAINER_NAME' first)"
 
 download_failed () {
     echo "Download failed..."
     echo "Stop update"
-    sleep 2
     exit 1
 }
 
-#####################
-
-# Function for start
+# VERSION_NAME and the new application file are produced here:
+#   java : $NEW_DIR/server.jar
+#   be   : $NEW_DIR/bedrock-server-$VERSION_NAME.zip
 func_online_download () {
-    # BE or JAVA
     echo "Download application from Internet"
-    rm -rf "$NEW_DIR"
-    mkdir -p "$NEW_DIR"
-    if [ "$EDITION_NAME" = "Bedrock" ]; then
-        # Download process
-        read -rp "Enter the 'URL' of the Minecraft Bedrock server application > " be_url
+    local url app_file
+    if [ "$ED" = "be" ]; then
+        read -rp "Enter the 'URL' of the Minecraft Bedrock server application > " url
         echo "Now Downloading..."
         # minecraft.net rejects wget's default User-Agent (HTTP 403)
-        wget -v -P "$NEW_DIR" --user-agent="Mozilla/5.0" "$be_url"
-        app_file=$(ls "$NEW_DIR"/bedrock-server-*.zip 2>/dev/null | head -n 1)
-        if [ -n "$app_file" ]; then
-            echo "Download successfully!"
-            app_name=$(basename "$app_file")
-            VERSION_NAME=$(echo "$app_name" | sed -r "s/bedrock-server-(.*)\.zip$/\1/")
-        else
-            download_failed
-        fi
+        wget -v -P "$NEW_DIR" --user-agent="Mozilla/5.0" "$url"
+        app_file=$(find "$NEW_DIR" -maxdepth 1 -name 'bedrock-server-*.zip' 2>/dev/null | head -n 1)
+        [ -n "$app_file" ] || download_failed
+        echo "Download successfully!"
+        VERSION_NAME=$(basename "$app_file" | sed -r "s/bedrock-server-(.*)\.zip$/\1/")
     else
-        # Download process
         read -rp "Enter the version to download new minecraft server application > " VERSION_NAME
-        check_version "$VERSION_NAME"
-        echo
-        read -rp "Enter the 'URL' of the Minecraft Java server application > " java_url
+        valid_version "$VERSION_NAME" || die "Invalid version string: '$VERSION_NAME'"
+        read -rp "Enter the 'URL' of the Minecraft Java server application > " url
         echo "Now Downloading..."
-        wget -v -O "$NEW_DIR/server.jar" "$java_url"
-        if [ -s "$NEW_DIR/server.jar" ]; then
-            echo "Download successfully!"
-            mv "$NEW_DIR/server.jar" "$NEW_DIR/minecraft_server.$VERSION_NAME.jar"
-        else
-            download_failed
-        fi
+        wget -v -O "$NEW_DIR/server.jar" "$url"
+        [ -s "$NEW_DIR/server.jar" ] || download_failed
+        echo "Download successfully!"
     fi
-    check_version "$VERSION_NAME"
+    valid_version "$VERSION_NAME" || die "Invalid version string: '$VERSION_NAME'"
 }
 
 func_local_repository () {
-    # Found application path
-    rm -rf "$NEW_DIR"
-    mkdir -p "$NEW_DIR"
-    if [ ! -s /tmp/update_path.txt ]; then
-        echo "[ERROR] /tmp/update_path.txt not found"
-        exit 1
-    fi
-    app_path=$(head -n 1 /tmp/update_path.txt)
-    rm -f /tmp/update_path.txt
-    if [ ! -f "$app_path" ]; then
-        echo "[ERROR] File not found: $app_path"
-        exit 1
-    fi
-    app_name=$(basename "$app_path")
+    [ -f "$LOCAL_PATH" ] || die "File not found: $LOCAL_PATH"
+    local app_name; app_name=$(basename "$LOCAL_PATH")
 
-    # Check edition BEFORE touching the file
-    if [ "$EDITION_NAME" = "Bedrock" ] && [[ "$app_name" = *".jar" ]]; then
-        echo "The version to be updated does not match the existing edition"
-        echo "Please select the appropriate new version edition"
-        exit 1
-    elif [ "$EDITION_NAME" = "Java" ] && [[ "$app_name" = "bedrock-server-"*".zip" ]]; then
-        echo "The version to be updated does not match the existing edition"
-        echo "Please select the appropriate new version edition"
-        exit 1
+    # Check edition BEFORE touching anything
+    if [ "$ED" = "be" ] && [[ "$app_name" = *.jar ]]; then
+        die "The version to be updated does not match the existing edition (Bedrock)"
+    elif [ "$ED" = "java" ] && [[ "$app_name" = bedrock-server-*.zip ]]; then
+        die "The version to be updated does not match the existing edition (Java)"
     fi
 
-    # NOTE: copy (not move) so the user's original file is never lost
-    if [[ "$app_name" = *".jar" ]] && [[ "$app_name" != "minecraft_server."*".jar" ]]; then
-        echo "--- Check Java application Version ---"
-        read -rp "Enter the version of new minecraft server application > " VERSION_NAME
-        check_version "$VERSION_NAME"
-        cp "$app_path" "$NEW_DIR/minecraft_server.$VERSION_NAME.jar" || exit 1
-    elif [[ "$app_name" = "minecraft_server."*".jar" ]]; then
-        VERSION_NAME=$(echo "$app_name" | sed -r "s/minecraft_server\.(.*)\.jar$/\1/")
-        cp "$app_path" "$NEW_DIR/$app_name" || exit 1
-    elif [[ "$app_name" = "bedrock-server-"*".zip" ]]; then
+    # The user's original file is only copied, never moved
+    if [ "$ED" = "java" ] && [[ "$app_name" = *.jar ]]; then
+        if [[ "$app_name" = minecraft_server.*.jar ]]; then
+            VERSION_NAME=$(echo "$app_name" | sed -r "s/minecraft_server\.(.*)\.jar$/\1/")
+        else
+            echo "--- Check Java application Version ---"
+            read -rp "Enter the version of new minecraft server application > " VERSION_NAME
+        fi
+        valid_version "$VERSION_NAME" || die "Invalid version string: '$VERSION_NAME'"
+        cp "$LOCAL_PATH" "$NEW_DIR/server.jar" || exit 1
+    elif [ "$ED" = "be" ] && [[ "$app_name" = bedrock-server-*.zip ]]; then
         VERSION_NAME=$(echo "$app_name" | sed -r "s/bedrock-server-(.*)\.zip$/\1/")
-        cp "$app_path" "$NEW_DIR/$app_name" || exit 1
+        valid_version "$VERSION_NAME" || die "Invalid version string: '$VERSION_NAME'"
+        cp "$LOCAL_PATH" "$NEW_DIR/bedrock-server-$VERSION_NAME.zip" || exit 1
     else
-        echo "This file is not update file"
-        echo "Please check it"
-        sleep 2
-        exit 1
+        die "This file is not update file. Please check it"
     fi
-    check_version "$VERSION_NAME"
+}
+
+# Replace the CONTENTS of DST with SRC. DST itself is kept on purpose: it is the
+# source of the container's bind mount, and a re-created directory would leave a
+# running container looking at the old (deleted) one. DST is owned by the service
+# account, so its own attributes must not be touched (operators are only group
+# members): copy the entries one by one instead of "cp -a SRC/. DST/".
+replace_contents () { # SRC DST
+    find "$2" -mindepth 1 -maxdepth 1 -exec rm -rf {} + \
+        && find "$1" -mindepth 1 -maxdepth 1 -exec cp -a {} "$2"/ \;
+}
+
+# Build the new Bedrock tree in $1 from the new zip + the old data
+build_bedrock_tree () { # STAGE_DIR
+    local stage="$1" f packs pack pack_name
+    unzip -o -q "$NEW_DIR/bedrock-server-$VERSION_NAME.zip" -d "$stage" || return 1
+
+    echo "- Restore server data"
+    for f in allowlist.json permissions.json server.properties; do
+        if [ -f "$DATA_DIR/$f" ]; then
+            cp -f "$DATA_DIR/$f" "$stage/$f" || return 1
+        else
+            echo "[WARN] $f was not found in the old server. Using the default one."
+        fi
+    done
+    if [ -d "$DATA_DIR/worlds" ]; then
+        rm -rf "$stage/worlds"
+        cp -a --reflink=auto "$DATA_DIR/worlds" "$stage/" || return 1
+    else
+        echo "[WARN] worlds directory was not found in the old server."
+    fi
+
+    # Custom packs: vanilla packs stay NEW, only packs missing in the new server are restored
+    for packs in behavior_packs resource_packs; do
+        [ -d "$DATA_DIR/$packs" ] || continue
+        mkdir -p "$stage/$packs"
+        for pack in "$DATA_DIR/$packs"/*; do
+            [ -e "$pack" ] || continue
+            pack_name=$(basename "$pack")
+            if [ ! -e "$stage/$packs/$pack_name" ]; then
+                cp -a "$pack" "$stage/$packs/" || return 1
+                echo "  restored: $packs/$pack_name"
+            fi
+        done
+    done
 }
 
 func_update () {
-    # Update application
-    # Logging update time
-    TIME=$(date "+%Y%m%d_%H%M%S")
-    BACKUP_DIR="$HOME/old_minecraft_server_backup_$TIME"
-    WORK_DIR="$HOME/update_dir/mcsv"
-
-    # (VERSION_NAME is inherited from func_online_download / func_local_repository)
-    if [ -z "$VERSION_NAME" ]; then
-        echo "[ERROR] VERSION_NAME is empty"
-        exit 1
-    fi
-
-    # 1. Check container running
-    online=$(docker inspect --format='{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)
-    if [ "$online" != "running" ]; then
-        echo "[SKIP] $CONTAINER_NAME is not running"
-        echo "Please start the container before updating..."
-        exit 1
-    fi
+    local time backup_dir was_running=0 stage
+    time=$(date "+%Y%m%d_%H%M%S")
+    backup_dir="$MCSOC_BACKUP_ROOT/$CONTAINER_NAME/update/before_update_$time"
+    [ -n "$VERSION_NAME" ] || die "VERSION_NAME is empty"
 
     echo "--- Start update ---"
 
-    # 2. Stop server (if running) and wait until it has really stopped
-    online2=$(count_server_procs)
-    if [ "$online2" -ge 1 ]; then
+    # 1. Stop the server (if running) and wait until it really stopped
+    if server_running "$CONTAINER_NAME"; then
+        was_running=1
         echo "- Stop Minecraft server"
-        docker exec "$CONTAINER_NAME" /usr/bin/tmux send-keys -t MCSV "say The Server stops after 10 seconds. Please SAVE immediately!" C-m
-        sleep 10
-        docker exec "$CONTAINER_NAME" /usr/bin/tmux send-keys -t MCSV "stop" C-m
-        for _ in $(seq 1 30); do
-            [ "$(count_server_procs)" -eq 0 ] && break
-            sleep 2
-        done
-        if [ "$(count_server_procs)" -ne 0 ]; then
-            echo "[ERROR] Minecraft server did not stop. Update aborted (nothing was changed)."
-            exit 1
+        server_stop "$CONTAINER_NAME" "$BACKUP_ANNOUNCE_SECONDS" \
+            || die "Minecraft server did not stop. Update aborted (nothing was changed)."
+    fi
+
+    restart_server () {
+        if [ $was_running -eq 1 ]; then
+            echo "- Restart Minecraft server"
+            server_start "$CONTAINER_NAME"
         fi
+    }
+
+    # 2. Backup the current data on the host
+    fix_perms_root "$DATA_DIR"
+    echo "- Backup current server to $backup_dir"
+    mkdir -p "$backup_dir"
+    rotate_files "$MCSOC_BACKUP_ROOT/$CONTAINER_NAME/update" 'before_update_*' "$UPDATE_BACKUP_ROTATE" >/dev/null
+    if ! cp -a --reflink=auto "$DATA_DIR/." "$backup_dir/" || [ -z "$(ls -A "$backup_dir")" ]; then
+        restart_server
+        die "Backup failed. Update aborted (nothing was changed)."
     fi
 
-    # 3. Copy application to host (backup)
-    echo "- Copy application to host"
-    mkdir -p "$BACKUP_DIR"
-    if ! docker cp -q "$CONTAINER_NAME:$APP_DIR/." "$BACKUP_DIR/" || [ -z "$(ls -A "$BACKUP_DIR")" ]; then
-        abort_update "Backup failed (nothing was deleted)"
-    fi
+    fix_perms "$backup_dir"
 
-    # 4. Build the new application on the host
+    # 3. Replace the application
     echo "- Update server"
-    rm -rf "$HOME/update_dir"
-    mkdir -p "$WORK_DIR"
-    if [ "$EDITION_NAME" = "Java" ]; then
-        cp -arT "$BACKUP_DIR/" "$WORK_DIR/" || abort_update "Failed to copy backup"
-        rm -f "$WORK_DIR"/*.jar
-        cp "$NEW_DIR/minecraft_server.$VERSION_NAME.jar" "$WORK_DIR/" || abort_update "New jar not found"
-    else
-        unzip -o -q "$NEW_DIR/bedrock-server-$VERSION_NAME.zip" -d "$WORK_DIR" || abort_update "Failed to unzip new server"
-
-        echo "- Restore server data"
-        for f in allowlist.json permissions.json server.properties; do
-            if [ -f "$BACKUP_DIR/$f" ]; then
-                cp -f "$BACKUP_DIR/$f" "$WORK_DIR/$f" || abort_update "Failed to restore $f"
-            else
-                echo "[WARN] $f was not found in the old server. Using the default one."
-            fi
-        done
-        if [ -d "$BACKUP_DIR/worlds" ]; then
-            rm -rf "$WORK_DIR/worlds"
-            cp -a "$BACKUP_DIR/worlds" "$WORK_DIR/" || abort_update "Failed to restore worlds"
-        else
-            echo "[WARN] worlds directory was not found in the old server."
+    if [ "$ED" = "java" ]; then
+        rm -f "$DATA_DIR"/*.jar
+        if ! cp "$NEW_DIR/server.jar" "$DATA_DIR/server.jar"; then
+            echo "[ERROR] Failed to copy the new jar. Rolling back..."
+            cp -a "$backup_dir"/*.jar "$DATA_DIR/"
+            restart_server
+            die "Rolled back to the previous version (backup: $backup_dir)"
         fi
-
-        # Restore custom packs (merge).
-        # Packs bundled with the new server (vanilla) are kept as the NEW version;
-        # only packs that do not exist in the new server are copied from the backup.
-        for packs in behavior_packs resource_packs; do
-            [ -d "$BACKUP_DIR/$packs" ] || continue
-            mkdir -p "$WORK_DIR/$packs"
-            for pack in "$BACKUP_DIR/$packs"/*; do
-                [ -e "$pack" ] || continue
-                pack_name=$(basename "$pack")
-                if [ ! -e "$WORK_DIR/$packs/$pack_name" ]; then
-                    cp -a "$pack" "$WORK_DIR/$packs/" || abort_update "Failed to restore $packs/$pack_name"
-                    echo "  restored: $packs/$pack_name"
-                fi
-            done
-        done
+    else
+        stage=$(mktemp -d "$MCSOC_DATA_ROOT/.${CONTAINER_NAME}.update.XXXXXX")
+        if ! build_bedrock_tree "$stage"; then
+            rm -rf "$stage"
+            restart_server
+            die "Failed to build the new server (nothing was changed). Backup: $backup_dir"
+        fi
+        echo "$VERSION_NAME" > "$stage/version_info.txt"
+        # swap contents: the old data is already safe in $backup_dir
+        if ! replace_contents "$stage" "$DATA_DIR"; then
+            echo "[ERROR] Replacing the server failed. Restoring the old data..."
+            replace_contents "$backup_dir" "$DATA_DIR"
+            rm -rf "$stage"
+            restart_server
+            die "Rolled back to the previous version (backup: $backup_dir)"
+        fi
+        rm -rf "$stage"
     fi
 
-    # 5. Create application version information file
+    fix_perms "$DATA_DIR"
+
+    # 4. Version info (file + DB, only after everything succeeded)
     echo "- Add version info"
-    echo "$VERSION_NAME" > "$WORK_DIR/version_info.txt"
+    echo "$VERSION_NAME" > "$DATA_DIR/version_info.txt"
+    db "update container set VERSION = '$VERSION_NAME' where NAME = '$CONTAINER_NAME';"
 
-    # 6. Replace application in the container (roll back on failure)
-    echo "- Copy updated application to container"
-    docker exec "$CONTAINER_NAME" /bin/bash -c "rm -rf ${APP_DIR:?}/*"
-    if ! docker cp -q "$WORK_DIR/." "$CONTAINER_NAME:$APP_DIR/"; then
-        echo "[ERROR] Failed to copy the new application. Rolling back..."
-        docker exec "$CONTAINER_NAME" /bin/bash -c "rm -rf ${APP_DIR:?}/*"
-        docker cp -q "$BACKUP_DIR/." "$CONTAINER_NAME:$APP_DIR/"
-        abort_update "Rolled back to the previous version (backup: $BACKUP_DIR)"
-    fi
-
-    # 7. Record new version in DB (only after everything succeeded)
-    sqlite3 "$DB" "update container set VERSION = '$VERSION_NAME' where NAME = '$SQL_NAME';"
-
-    # 8. Delete update files
-    echo "- Delete update file"
-    rm -rf "$NEW_DIR"
-    rm -rf "$HOME/update_dir"
-
-    # 9. Logging updated time
-    LOG_DIR="/var/log/mcsoc/$CONTAINER_NAME"
-    mkdir -p "$LOG_DIR"
+    # 5. Logging updated time
+    local log_dir="$MCSOC_LOG_DIR/$CONTAINER_NAME"
+    mkdir -p "$log_dir"
     {
         echo "Updated application to $VERSION_NAME"
-        echo "UPDATE TIME: $TIME"
-    } > "$LOG_DIR/app_update_$TIME.log"
+        echo "UPDATE TIME: $time"
+    } > "$log_dir/app_update_$time.log"
+    rotate_files "$log_dir" 'app_update_*.log' "$LOG_ROTATE" >/dev/null
 
-    # 10. Restart Minecraft server
-    if [ "$online2" -ge 1 ]; then
-        echo "- Restart Minecraft server"
-        start_server
-    fi
+    # 6. Restart Minecraft server
+    restart_server
 
     echo "#################################"
     echo "      Update Completed !!"
+    echo "  Old server backup: $backup_dir"
     echo "#################################"
 }
 
-# Main
-# Select Process
-case $1 in
+case $MODE in
     -o ) func_online_download; func_update ;;
     -f ) func_local_repository; func_update ;;
-    *  ) echo "Usage: $0 {-o|-f}"; exit 1 ;;
+    *  ) echo "Usage: $0 {-o NAME | -f NAME FILE_PATH}"; exit 1 ;;
 esac

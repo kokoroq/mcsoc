@@ -2,153 +2,70 @@
 ########################################################################
 # Minecraft Complex Server Operator for Container (MCSOC)
 #
-# Copyright (c) 2023-2026 kokoroq. All rights reserved.
-#
+# Copyright (c) 2023-2026 kokoroq. Released under the MIT License.
 #
 #                       MCSOC Script
 #                      Remove container
 #
-#
-# PLEASE DO NOT EDIT
-#
-#                                               VERSION: 1.0
+#   -rc NAME|all   Remove container(s). The Minecraft DATA is NOT deleted:
+#                  it is moved to /var/lib/mcsoc/mcsoc_archive/old/
+#                  (use "mcsoc cache-clear" to delete it for good)
 ########################################################################
 
-# Remove a container
-func_remove_cont () {
-    CHECK_SQLDATA=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-    select NAME = "$1" from container;
-END`
-    if [ $CHECK_SQLDATA -eq 0 ]; then
-        echo "Not exist container"
-        exit 1
-    fi
+# shellcheck source=../lib/mcsoc_docker.sh
+source /opt/mcsoc/lib/mcsoc_docker.sh
+mc_init
 
-    echo "----- Delete container -----"
+remove_container () { # NAME
+    local name="$1" time
+    container_exists "$name" || die "Not exist container: $name"
+    lock_container "$name"
+    time=$(date "+%Y%m%d_%H%M%S")
 
-    # Remove container & volume
-    echo "[REMOVE]  Delete container, volume & network"
-    cd /var/lib/mcsoc/mcsoc_archive/$1
-    docker compose down -v
-    if [ $? -ne 0 ]; then
-        docker stop $1
-        docker rm $1
-        docker volume rm $1
-        docker network rm pj-${1}_default
-    fi
-    cd ~
+    echo "----- Delete container '$name' -----"
 
-    # Move archive directory to trash
-    echo "[MOVE]    container configuration files to trash directory"
-    test -d /var/lib/mcsoc/mcsoc_archive/$1
-    if [ $? -eq 0 ]; then
-        rm -rf /var/lib/mcsoc/mcsoc_archive/$1/mcsv/app/*
-        mv /var/lib/mcsoc/mcsoc_archive/$1/ /var/lib/mcsoc/mcsoc_archive/old/
-    fi
+    # Stop the Minecraft server gracefully, then remove the container
+    step REMOVE "Delete container & network"
+    server_stop "$name" "$BACKUP_ANNOUNCE_SECONDS"
+    container_down "$name"
 
-    # Remove cron job
-    BACKUP_PARAM=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-    select BACKUP from container where NAME = "$1";
-END`
-    if [ $BACKUP_PARAM = "Enable" ]; then
-        echo "[DELETE]  Delete cron job"
-        crontab -l > rm.crontab
-        sed -i -e "/$1/d" rm.crontab
-        crontab rm.crontab
-        rm -f rm.crontab
-    fi
+    # Make the data manageable by every operator (the server creates files with modes of its own)
+    fix_perms_root "$MCSOC_DATA_ROOT/$name"
 
-    # Remove data of DB
-    echo "[DELETE]  Delete container information"
-    sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-    delete from container where NAME = "$1";
-END
+    # Move data & settings to the trash directory
+    step MOVE "Server data & settings to trash directory"
+    mkdir -p "$MCSOC_ARCHIVE/old"
+    [ -d "$MCSOC_DATA_ROOT/$name" ] && mv "$MCSOC_DATA_ROOT/$name" "$MCSOC_ARCHIVE/old/${name}_data_$time"
+    [ -d "$MCSOC_ARCHIVE/$name" ]   && mv "$MCSOC_ARCHIVE/$name"   "$MCSOC_ARCHIVE/old/${name}_conf_$time"
+
+    # The backup schedule lives in the DB row: deleting the row cancels it
+    step DELETE "Delete container information"
+    db "delete from container where NAME = '$name';"
 
     echo "----------------------------"
     echo "Successfully remove container!"
+    echo "(Server data is kept in $MCSOC_ARCHIVE/old/ until 'mcsoc cache-clear')"
 }
 
-# Remove all containers
-func_remove_cont_all () {
+remove_all () {
+    local name ans
     echo "< ATTENTION! >"
     echo "This command will delete 'ALL' containers."
-    echo -n "Do you really want to delete? [y/n] >"
-    read REMOVE_AGREEMENT
+    read -rp "Do you really want to delete? [y/n] > " ans
+    [[ $ans = [yY]* ]] || { echo "Abort delete container"; exit 0; }
 
-    if [[ $REMOVE_AGREEMENT != [yY]* ]]; then
-        echo "Abort delete container"
-        sleep 2
-        exit 0
-    fi
-
-    # Read the number of containers
-    COUNT_CONTAINERS=`echo "select count(*) from container" | sqlite3 /var/lib/mcsoc/mcsoc.sqlite3`
-    
-    # Repeat
-    while [ $COUNT_CONTAINERS -ne 0 ]; do
-        GET_CONTAINER_NAME=`echo "select NAME from container where ID = $COUNT_CONTAINERS" | sqlite3 /var/lib/mcsoc/mcsoc.sqlite3`
-
-        echo "--- Start to delete \'$GET_CONTAINER_NAME\' ---"
-
-        # Remove container & volume
-        echo "[REMOVE]  Delete container, volume & network"
-        cd /var/lib/mcsoc/mcsoc_archive/$GET_CONTAINER_NAME
-        docker compose down -v
-        if [ $? -ne 0 ]; then
-            docker stop $GET_CONTAINER_NAME >/dev/null 2>&1
-            docker rm $GET_CONTAINER_NAME
-            docker volume rm $GET_CONTAINER_NAME
-            docker network rm pj-${GET_CONTAINER_NAME}_default
-        fi
-        cd ~
-
-        # Move archive directory to trash
-        echo "[MOVE]    container configuration files to trash directory"
-        test -d /var/lib/mcsoc/mcsoc_archive/$GET_CONTAINER_NAME
-        if [ $? -eq 0 ]; then
-            rm -rf /var/lib/mcsoc/mcsoc_archive/$GET_CONTAINER_NAME/mcsv/app/*
-            mv /var/lib/mcsoc/mcsoc_archive/$GET_CONTAINER_NAME/ /var/lib/mcsoc/mcsoc_archive/old/
-        fi
-
-        # Remove cron job
-        BACKUP_PARAM=`sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-        select BACKUP from container where NAME = "$GET_CONTAINER_NAME";
-END`
-        if [ $BACKUP_PARAM = "Enable" ]; then
-            echo "[DELETE]  Delete cron job"
-            crontab -l > rm.crontab
-            sed -i -e "/$GET_CONTAINER_NAME/d" rm.crontab
-            crontab rm.crontab
-            rm -f rm.crontab
-        fi
-
-        # Remove data of DB
-        echo "[DELETE]  Delete container information"
-        sqlite3 /var/lib/mcsoc/mcsoc.sqlite3 <<END
-        delete from container where NAME = "$GET_CONTAINER_NAME";
-END
-        echo "--- Complete to delete '$GET_CONTAINER_NAME' ---"
-
-        COUNT_CONTAINERS=`expr "$COUNT_CONTAINERS" - 1`
-    done
-
+    while read -r name; do
+        [ -n "$name" ] && ( remove_container "$name" )
+    done < <(container_names)
     echo "---------------------------------------------------------"
     echo "END TO DELETE ALL CONTAINER"
 }
 
-# Remove all images
-func_remove_image () {
-    echo "[DELETE]  Delete all images"
-    docker rmi `docker images -q` >/dev/null 2>&1
-
-    echo "Successfully remove images!"
-}
-
-
-##################################################################
-#                               Main                             #
-##################################################################
 case $1 in
-    -rc ) if [ "$2" = "all" ]; then func_remove_cont_all; else func_remove_cont $2; fi ;;
-    -ri ) func_remove_image ;;
+    -rc ) case "$2" in
+              "")  die "Rerun with container name" ;;
+              all) remove_all ;;
+              *)   remove_container "$2" ;;
+          esac ;;
+    *   ) echo "Usage: $0 -rc NAME|all"; exit 1 ;;
 esac

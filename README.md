@@ -9,164 +9,152 @@
 #
 #
 #
-#                                               VERSION: 1.0
 ########################################################################
 -->
 
-# MCSOC     : A management tool of Minecraft server for Container
+<div align="center">
 
-**MCSOC** is a command line tool that manages a Minecraft server (Bedrock and Java) running on a container base.
+# MCSOC tool
 
-- **Multi Servers** : Multiple Minecraft servers can run simultaneously on a single instance
-- **Easy Management** : Create and delete servers, check status, etc. with a single command
-- **Simple Backup** : Automatic or Manual backup. Of course, servers can also be restored
-<br>
+**Run and manage Minecraft servers on containers**
 
-# Support Minecraft version
+A command line tool that creates, backs up, updates and operates multiple Minecraft servers (Bedrock / Java) in containers, each with a single command
+
+[Overview](#overview) / 
+[Features](#key-features) / 
+[Installation](#installation) / 
+[Usage](./docs/usage.md) / 
+[Development](./docs/development.md) / 
+
+</div>
+
+---
+
+## Overview
+
+**MCSOC** (Minecraft Complex Server Operator for Container) runs every Minecraft server in its own container, created from a runtime image that is shared by all servers of the same edition. The Minecraft data stays on the host, so a container can be deleted and re-created at any time, for example to update the software inside it. Backups, updates and the weekly software update of the containers are scheduled by MCSOC itself.
+
+> [!NOTE]
+> Creating a Minecraft server means you accept the [Minecraft EULA](https://aka.ms/MinecraftEULA).  
+> Microsoft and Minecraft are trademarks of the Microsoft group of companies. This software is an independent project and is not affiliated with, endorsed by, or sponsored by Microsoft.
+
+## Key Features
+
+| Feature | Description |
+|---|---|
+| Multi servers | Run multiple Minecraft servers (Bedrock / Java) at the same time on a single instance, one container per server |
+| Easy management | Create, start, stop and delete servers, check the status and send Minecraft commands with one command each |
+| Shared container image | One runtime image per edition (`mcsoc/java`, `mcsoc/be`) is shared by all containers. It contains only the OS, Java and tmux, never Minecraft data |
+| Data on the host | The data of each server is kept in `/var/lib/mcsoc/data/NAME` and bind-mounted into the container. Deleting or re-creating a container never touches it |
+| Weekly software update | The OS / Java inside the containers is updated every week, only when updates are available, and only for the containers that enabled it |
+| Backup | **FULL** (the server stops) and **INSTANT** (the server keeps running, the world is flushed first) backups, manual or scheduled. A FULL backup can be restored with `mcsoc create` |
+| Server application update | Update the Minecraft server application from the internet or from a local file. A copy of the old server is kept |
+| Multiple operators | Root and the members of the `mcsoc` group can operate MCSOC. Every MCSOC file is usable by the whole group |
+| Remote control | Run the commands on another host over SSH with `mcsocremote` |
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A[Operator\nroot / mcsoc group] -->|mcsoc command| B[MCSOC scripts]
+    C[cron.d\nevery 10 minutes] -->|scheduler| B
+    B -->|docker compose| D[Container\nuser mcsoc]
+    B -->|build / update| E[Shared image\nmcsoc/java / mcsoc/be]
+    E -.->|created from| D
+    D <-->|bind mount| F[Data on the host\n/var/lib/mcsoc/data/NAME]
+    B -->|tar| G[Backups\n/backup/ms]
+```
+
+1. Only root and the members of the `mcsoc` group can run `mcsoc`. Every server is one container created from the shared image of its edition
+2. The user `mcsoc` inside the container has the same uid/gid as the `mcsoc` service account of the host, so the files in the data directory belong to the same user inside and outside the container
+3. The data lives in `/var/lib/mcsoc/data/NAME` on the host. Backups, updates and restores work on that directory; deleting a container keeps it
+4. One entry in `/etc/cron.d/mcsoc` runs a dispatcher every 10 minutes. It reads the schedule of every server from the database and starts the backups and the weekly image update that are due
+5. When a container is stopped (`mcsoc stop`, `docker stop`, host shutdown), the Minecraft server is stopped with its own `stop` command first, so the world is saved
+
+## Requirements
+
+**Host OS**
+- Ubuntu 22.04 / 24.04 / 26.04
+
+**Dependencies**
+- [Docker](https://www.docker.com/) with the Compose plugin
+- unzip, wget, cron, SQLite
+
+> [!IMPORTANT]
+> Docker is installed as a dependency (`docker.io`) if it is missing. Installing it from the Docker official repository beforehand is recommended.
+
+**Supported Minecraft versions**
 - 26.X
 - 1.21.X
 
-# Requirement
+## Installation
 
-### Operating System
-- Linux
-    - The list is confirmed OS
-        - Ubuntu 22.04
-        - Ubuntu 24.04
-        - Ubuntu 26.04
+### Using the prebuilt package
 
-### Packages :
-- Docker
-- unzip
-- wget
-- cron
-- SQLite
-
-[Docker](https://www.docker.com/) must be installed before running the MCSOC installation script.
-> [IMPORTANT!]
-> Recommend to install from Docker official repository.
-<br>
-
-# Installation
-
-- Use `apt` to install MCSOC.<br>
-Before installing the package, please make sure Docker is installed.
+Download the `.deb` package from [Releases](../../releases) and install it.
 
 ```bash
-apt update
-apt install ./mcsoc_X.X.X-1_all.deb
-```
-<br>
-
-# Usage
-
-Services are provided through `mcsoc` command.<br><br>
-
-- To create a Minecraft server, run the `mcsoc create` command and follow the instructions on the display.<br>
-When running the command, add the absolute path to the **Minecraft server application** or **the backup data** created by MCSOC Backup service.<br>
-
-e.g. If you are creating Java Edition
-```bash:
-mcsoc create java /tmp/server.jar
-```
-<br>
-
-e.g. If you are creating Bedrock Edition
-```bash:
-mcsoc create be /tmp/bedrock-server-X.XX.XX.XX.zip
-```
-<br>
-
-- To start the created server, use the `mcsoc start` command with the container name.
-```bash:
-mcsoc start my_server
-```
-<br>
-
-- To stop the running server, use the `mcsoc stop` command with the container name.
-```bash:
-mcsoc stop my_server
-```
-<br>
-
-- To delete the created server, use the `mcsoc rm` command with the container name.
-```bash:
-mcsoc rm my_server
-```
-<br>
-
-### Function
-
-- To run Minecraft commands on the server, use the `mcsoc com` command.
-```bash:
-mcsoc com my_server "say HELLO!"
-```
-<br>
-
-### Backup
-
-- There are two ways to backup by MCSOC.
-    - **FULL**: Backup all data on the server. During backup, the server is stopped.
-    - **INSTANT**: Backup minimal data on the server. During backup, the server is not stopped.
-        - Backup data supported by `mcsoc create` is only for **FULL**.
-
-<br>
-
-- To backup manually, use the `mcsoc backup` command.
-```bash:
-mcsoc backup full my_server
+sudo apt update
+sudo apt install ./mcsoc_X.X.X-1_all.deb
 ```
 
-<br>
-
-- You can also set up scheduled backup when you create the server. Backup will begin by the following rules according to the number of servers<br>
-    - **FULL**:  Once a week / One run between 6:00 and 7:00 am.
-    - **INSTANT**: Everyday / One run between 3:00 and 5:50 am.
-<br>
-
-### Status
-- To check the status of MCSOC, use the `mcsoc -s` command.
-```bash:
-mcsoc -s
-```
-- To see detailed information about the server you have created, use the `mcsoc info` command.
-```bash:
-mcsoc info
-```
-
-### Help
-- For more information on the `mcsoc` command, check the help.
-```bash:
-mcsoc -h
-```
-<br>
-
-# Upgrade
-
-- To upgrade the MCSOC version, use `dpkg`
+### Building from source
 
 ```bash
-dpkg -i ./mcsoc_X.X.X-1_all.deb
+# Clone the repository
+git clone https://github.com/kokoroq/mcsoc.git
+cd mcsoc
+
+# Install the build tools & build
+sudo apt install debhelper dpkg-dev
+dpkg-buildpackage -us -uc -b
 ```
-<br>
 
-# Uninstallation
+The package is created in the parent directory (`../mcsoc_X.X.X-1_all.deb`).
 
-- To uninstall MCSOC, use `apt`.
+### Who can run MCSOC
+
+- Only **root** and the members of the **`mcsoc` group** can run `mcsoc` / `mcsocremote` (`-h` and `-v` are open to everyone).
+- The user who ran the installation is added to the `mcsoc` and `docker` groups automatically. **Log in again** (or run `newgrp mcsoc`) to apply it.
+- To add another operator:
 
 ```bash
-apt purge mcsoc
+sudo usermod -aG mcsoc,docker USER_NAME
 ```
 
-# Language
+Details (file ownership and permissions, `mcsoc fix-perms`): [Usage](./docs/usage.md#permissions)
 
- **[Japanese - 日本語](./docs/README_ja.md)**
+### Upgrading from MCSOC 1.1.x
 
-# Support
+- Upgrading from versions earlier than v1.1.x to v1.2.0 or later is not supported.
+- If you are using a version earlier than v1.1.x, please back up your Minecraft server, delete the container, uninstall `mcsoc`, and then perform a fresh installation of `mcsoc` v1.2.0 or later.
 
-Contact: kokoroq
+### Uninstallation
 
-# License
+```bash
+sudo apt remove mcsoc     # removes the tool; containers and data are NOT touched
+sudo apt purge mcsoc      # also removes the settings
+```
 
-MCSOC is distributed under `BSD License`. See [LICENSE](./LICENSE)  
-Microsoft and Minecraft are trademarks of the Microsoft group of companies. This software is an independent project and is not affiliated with, endorsed by, or sponsored by Microsoft.
+- Removing MCSOC never stops or deletes your servers: the containers keep running as plain Docker containers.
+- **Purge keeps your Minecraft data and backups** (`/var/lib/mcsoc/data`, `/backup/ms`) and tells you where they are. Delete them yourself when you no longer need them. If there is nothing to keep, everything including the `mcsoc` account is removed.
+- `mcsoc rm` does **not** delete the data of a server either. It is moved to `/var/lib/mcsoc/mcsoc_archive/old/` until you run `mcsoc cache-clear`.
+
+## Documentation
+
+| Document | Content |
+| --- | --- |
+| [Usage](./docs/usage.md) | Commands, settings, backup, updating the software in the containers, remote control, permissions, files and logs |
+| [Development](./docs/development.md) | Project structure, building the package, version, tests |
+
+## Language
+
+**[Japanese - 日本語](./docs/README_ja.md)**
+
+## License
+
+MCSOC is distributed under `MIT License`. See [LICENSE](./LICENSE)  
+
+<div align="center">
+Copyright © 2023 - present <a href="https://github.com/kokoroq">kokoroq</a>
+</div>

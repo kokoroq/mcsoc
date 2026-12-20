@@ -1,0 +1,33 @@
+Source: mcsoc
+Section: admin
+Priority: optional
+Maintainer: kokoroq <85012304+kokoroq@users.noreply.github.com>
+Rules-Requires-Root: no
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.6.2
+Homepage: https://github.com/kokoroq/mcsoc
+Vcs-Browser: https://github.com/kokoroq/mcsoc
+Vcs-Git: https://github.com/kokoroq/mcsoc.git
+
+Package: mcsoc
+Architecture: all
+Multi-Arch: foreign
+Depends:
+ ${misc:Depends},
+ adduser,
+ bash (>= 4.4),
+ cron,
+ docker.io | docker-ce,
+ docker-compose-v2 | docker-compose-plugin,
+ openssh-client,
+ sqlite3,
+ unzip,
+ wget,
+Recommends:
+ bash-completion,
+Description: Management tool of Minecraft server for Container
+ MCSOC is a command line tool that manages a Minecraft server (Bedrock and
+ Java) running on a container base.
+ .
+ Only root and the members of the "mcsoc" group can run it.

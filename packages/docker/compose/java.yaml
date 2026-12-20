@@ -1,0 +1,32 @@
+########################################################################
+# Minecraft Complex Server Operator for Container (MCSOC)
+#
+#                  Docker Compose (shared template)
+#                       Java Edition
+#
+# ONE template for ALL Java Edition servers. Nothing is built here:
+#   - image   : shared runtime image  mcsoc/java  (mcsoc image build java)
+#   - data    : host directory (bind mount) -> survives container removal
+#   - settings: per-server .env file passed with --env-file
+#
+# Used by MCSOC scripts like:
+#   docker compose -p pj-NAME -f java.yaml --env-file NAME/.env up ...
+########################################################################
+
+services:
+  msjava:
+    image: ${MCSOC_IMAGE:-mcsoc/java:latest}
+    pull_policy: never
+    container_name: ${CONTAINER_NAME:?CONTAINER_NAME is required}
+    hostname: ${CONTAINER_NAME}
+    init: true
+    user: "${MCSOC_UID:?MCSOC_UID is required}:${MCSOC_GID:?MCSOC_GID is required}"
+    restart: "${RESTART_PARAM:-no}"
+    stop_grace_period: 90s
+    ports:
+      - "${HOST_PORT:?HOST_PORT is required}:25565"
+    environment:
+      TZ: "${MCSOC_TZ:-Asia/Tokyo}"
+      MS_JAVA_MEM: "${MS_JAVA_MEM:-1024M}"
+    volumes:
+      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/java"

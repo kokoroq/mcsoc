@@ -1,0 +1,6 @@
+packages/bin/* usr/bin
+packages/scripts/* opt/mcsoc/scripts
+packages/lib/* opt/mcsoc/lib
+packages/docker/* opt/mcsoc/docker
+packages/etc/.config/* etc/mcsoc/.config
+packages/completions/* usr/share/bash-completion/completions

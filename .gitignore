@@ -1,4 +1,12 @@
-# For internal
-
-release_note.txt
+debian/.debhelper/
+debian/mcsoc/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp
+*.deb
+*.buildinfo
+*.changes
 *.tar.gz
+release_note.txt
+debian/*.debhelper
+debian/*.debhelper.log

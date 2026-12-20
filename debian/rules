@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+
+# DEB_VERSION comes from debian/changelog: the ONE place where the version is written
+include /usr/share/dpkg/pkg-info.mk
+
+%:
+	dh $@
+
+# The runtime version file is generated here; nothing else in the tree states it.
+override_dh_install:
+	dh_install
+	echo "$(DEB_VERSION)" > debian/mcsoc/opt/mcsoc/VERSION
+
+override_dh_fixperms:
+	dh_fixperms
+	chmod 0755 debian/mcsoc/usr/bin/mcsoc debian/mcsoc/usr/bin/mcsocremote
+	chmod 0755 debian/mcsoc/opt/mcsoc/scripts/*.sh
+	chmod 0644 debian/mcsoc/opt/mcsoc/lib/*
+	chmod 0755 debian/mcsoc/opt/mcsoc/docker/image/common/mcsoc-ctl \
+	           debian/mcsoc/opt/mcsoc/docker/image/common/entrypoint.sh \
+	           debian/mcsoc/opt/mcsoc/docker/image/common/setup-user.sh

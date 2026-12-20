@@ -1,0 +1,173 @@
+#!/bin/bash
+########################################################################
+# Minecraft Complex Server Operator for Container (MCSOC)
+#
+#                 mcsoc-ctl  (runs INSIDE the container)
+#
+# The single place that knows how to start / stop / talk to the
+# Minecraft server. Host side scripts only call:
+#     docker exec <container> mcsoc-ctl <subcommand>
+#
+#   start              Start the server in the tmux session (if not running)
+#   stop [SECONDS]     Announce, wait SECONDS, send "stop", wait for exit
+#   running            Exit 0 if the server process is running
+#   send "COMMAND"     Send a Minecraft command (literal text)
+#   save-hold          Make the world safe to copy while the server keeps running
+#                        java : save-off + save-all flush
+#                        be   : save hold (+ save query); prints the file list
+#                               "path:length, ..." (relative to worlds/) on stdout
+#                        exit 0 = consistent, 3 = could not confirm (best effort)
+#   save-resume        Undo save-hold (java: save-on / be: save resume)
+#
+# Environment (set in the image / compose):
+#   MCSOC_EDITION      java | be
+#   MCSOC_DATA_DIR     Server data directory in the container
+#   MS_JAVA_MEM        (java only) heap size, e.g. 1024M
+#   MCSOC_STOP_TIMEOUT Seconds to wait for the server to exit (default 60)
+########################################################################
+set -u
+# Same as the entrypoint: "docker exec mcsoc-ctl start" may have to create the tmux
+# session itself, and a docker exec shell has the default umask.
+umask 0007
+
+SESSION="MCSV"
+DATA_DIR="${MCSOC_DATA_DIR:?MCSOC_DATA_DIR is not set}"
+EDITION="${MCSOC_EDITION:?MCSOC_EDITION is not set}"
+STOP_TIMEOUT="${MCSOC_STOP_TIMEOUT:-60}"
+
+case "$EDITION" in
+    java) PROC="java" ;;
+    be)   PROC="bedrock_server" ;;
+    *)    echo "[mcsoc-ctl] unknown edition: $EDITION" >&2; exit 2 ;;
+esac
+
+is_running () { pgrep -x "$PROC" >/dev/null 2>&1; }
+
+ensure_session () {
+    tmux has-session -t "$SESSION" 2>/dev/null \
+        || tmux new-session -d -s "$SESSION" -c "$DATA_DIR"
+}
+
+# Type one line into the server console (literal: never interpreted as key names)
+send_line () {
+    ensure_session
+    tmux send-keys -t "$SESSION" -l -- "$1"
+    tmux send-keys -t "$SESSION" C-m
+}
+
+start_command () {
+    case "$EDITION" in
+        java)
+            local jar mem
+            if [ -f "$DATA_DIR/server.jar" ]; then
+                jar="server.jar"
+            else
+                jar=$(find "$DATA_DIR" -maxdepth 1 -name '*.jar' -printf '%f\n' 2>/dev/null | sort | head -n 1)
+            fi
+            [ -n "$jar" ] || return 1
+            mem="${MS_JAVA_MEM:-1024M}"
+            echo "java -Xms${mem} -Xmx${mem} -jar ${jar} nogui"
+            ;;
+        be)
+            [ -x "$DATA_DIR/bedrock_server" ] || return 1
+            echo "LD_LIBRARY_PATH=. ./bedrock_server"
+            ;;
+    esac
+}
+
+cmd_start () {
+    if is_running; then
+        echo "[mcsoc-ctl] server is already running"
+        return 0
+    fi
+    local cmd
+    if ! cmd=$(start_command); then
+        echo "[mcsoc-ctl] server application not found in $DATA_DIR" >&2
+        return 1
+    fi
+    send_line "cd '$DATA_DIR' && $cmd"
+}
+
+cmd_stop () {
+    local secs="${1:-0}" i
+    [[ "$secs" =~ ^[0-9]+$ ]] || { echo "[mcsoc-ctl] invalid seconds: $secs" >&2; return 2; }
+    if ! is_running; then
+        return 0
+    fi
+    if [ "$secs" -gt 0 ]; then
+        send_line "say The server stops after ${secs} seconds. Please SAVE immediately!"
+        sleep "$secs"
+    fi
+    send_line "stop"
+    for ((i = 0; i < STOP_TIMEOUT; i++)); do
+        is_running || return 0
+        sleep 1
+    done
+    echo "[mcsoc-ctl] the server did not stop within ${STOP_TIMEOUT}s" >&2
+    return 1
+}
+
+#--------------------------------------------------------------------#
+# Console output helpers (the console is the tmux pane)
+#--------------------------------------------------------------------#
+pane_text () { tmux capture-pane -p -J -t "$SESSION" -S - 2>/dev/null; }
+count_pane () { pane_text | grep -cF -- "$1"; }
+
+# wait_pane PATTERN COUNT_BEFORE TIMEOUT_SECONDS : wait until PATTERN appears once more
+wait_pane () {
+    local i
+    for ((i = 0; i < $3 * 2; i++)); do
+        [ "$(count_pane "$1")" -gt "$2" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+cmd_save_hold () {
+    local before timeout="${MCSOC_SAVE_TIMEOUT:-120}" i marker list
+    is_running || { echo "[mcsoc-ctl] server is not running" >&2; return 1; }
+    case "$EDITION" in
+        java)
+            before=$(count_pane "Saved the game")
+            send_line "save-off"
+            send_line "save-all flush"
+            if wait_pane "Saved the game" "$before" "$timeout"; then return 0; fi
+            echo "[mcsoc-ctl] could not confirm 'save-all flush' (best effort)" >&2
+            return 3
+            ;;
+        be)
+            marker="Data saved. Files are now ready to be copied."
+            send_line "save hold"
+            sleep 1
+            for ((i = 0; i < timeout / 2; i++)); do
+                before=$(count_pane "$marker")
+                send_line "save query"
+                if wait_pane "$marker" "$before" 2; then
+                    # the line after the last marker is the list: path:length, path:length, ...
+                    list=$(pane_text | awk -v m="$marker" 'index($0, m) { found = NR } { line[NR] = $0 } END { if (found) print line[found + 1] }')
+                    echo "$list"
+                    return 0
+                fi
+            done
+            echo "[mcsoc-ctl] could not confirm 'save hold' (best effort)" >&2
+            return 3
+            ;;
+    esac
+}
+
+cmd_save_resume () {
+    case "$EDITION" in
+        java) send_line "save-on" ;;
+        be)   send_line "save resume" ;;
+    esac
+}
+
+case "${1:-}" in
+    start)       cmd_start ;;
+    stop)        shift; cmd_stop "$@" ;;
+    running)     is_running ;;
+    send)        shift; [ $# -gt 0 ] || { echo "usage: mcsoc-ctl send COMMAND" >&2; exit 2; }; send_line "$*" ;;
+    save-hold)   cmd_save_hold ;;
+    save-resume) cmd_save_resume ;;
+    *)           echo "usage: mcsoc-ctl {start|stop [SECONDS]|running|send COMMAND|save-hold|save-resume}" >&2; exit 2 ;;
+esac
