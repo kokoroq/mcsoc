@@ -79,6 +79,8 @@ mcsoc backup full my_server
     - **INSTANT**: 毎日 / 午前3:00〜5:50の間に1回実行
 <br>
 
+`mcsoc schedule [NAME]`で、各サーバーのバックアップ時刻と次回の実行日時 (ホストの時刻) を確認できます。`mcsoc backup`は、DBと完全一致 (大文字・小文字を区別) するコンテナ名のみ受け付けます。
+
 ## 状態確認
 - MCSOCの状態を確認するには、`mcsoc -s`コマンドを使用します。
 ```bash:
@@ -132,6 +134,12 @@ mcsocremote com my_server "say HELLO!"
 ```
 <br>
 
+`self-update`は`mcsocremote`から実行できません。対象ホストにログインして実行してください。
+
+## タイムゾーン
+
+コンテナはホストのタイムゾーンを使います。コンテナの作成時に反映されるため、アップグレード後やホストのタイムゾーン変更後は`mcsoc recreate コンテナ名`を実行してください。特定のコンテナだけ別のタイムゾーンにする場合は、`/var/lib/mcsoc/mcsoc_archive/コンテナ名/.env`に`MCSOC_TZ=Europe/London`を追加して作り直します。
+
 ## 権限
 
 MCSOCを実行できるユーザーと、オペレータの追加方法は[インストール](./README_ja.md#実行できるユーザー)に記載しています。権限に関するその他の内容はここにまとめます。
@@ -159,6 +167,10 @@ mcsoc fix-perms my_server      # 1台 (または: mcsoc fix-perms  ですべて)
 | `/opt/mcsoc` | スクリプト、ライブラリ、イメージ / composeの定義 (rootの所有) |
 
 ## ログ
+
+`/var/log/mcsoc/mcsoc.log`には、`mcsoc`コマンドの実行 (日時・ユーザー・結果)、エラー、バックアップ、MCSOC自体の更新が記録されます。`mcsoc log [行数]`で表示できます。
+
+> `mcsoc`グループはMCSOCの設定とデータを変更できます (通常は`docker`グループにも所属します)。ホストの管理者と同等に扱ってください。ログは、このメンバーによる改ざんを防ぐものではありません。
 
 | ファイル | 内容 |
 |---|---|

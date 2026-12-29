@@ -79,7 +79,7 @@ migrate_one () {
     # 2. Copy volume -> host directory (owned by the service account)
     step COPY "Docker volume -> $MCSOC_DATA_ROOT/$name"
     mkdir -p "$MCSOC_DATA_ROOT/$name"
-    docker run --rm --user 0 --entrypoint /bin/sh \
+    docker run --rm --user 0 --security-opt label=disable --entrypoint /bin/sh \
         -v "$name":/from:ro -v "$MCSOC_DATA_ROOT/$name":/to \
         "$MCSOC_IMAGE_REPO/$ed:latest" \
         -c "cp -a /from/. /to/ && chown -R $uid:$gid /to && chmod -R g+rwX,o-rwx /to && find /to -type d -exec chmod g+s {} +" \

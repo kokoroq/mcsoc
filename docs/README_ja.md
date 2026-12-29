@@ -2,7 +2,7 @@
 ########################################################################
 # Minecraft Complex Server Operator for Container (MCSOC)
 #
-# Copyright (c) 2023-2026 kokoroq. All rights reserved.
+# Copyright (c) 2023-2026 kokoroq.
 #
 #
 #                       README - Japanese                     
@@ -75,6 +75,9 @@ flowchart LR
 
 **ホスト OS**
 - Ubuntu 22.04 / 24.04 / 26.04
+- Enterprise Linux 8 or later (RHEL, AlmaLinux, Rocky Linux)
+> [!NOTE]
+> Enterprise Linuxは未検証のため、非サポートです。
 
 **依存パッケージ**
 - [Docker](https://www.docker.com/) (Composeプラグイン含む)
@@ -89,7 +92,9 @@ flowchart LR
 
 ## インストール
 
-### ビルド済みパッケージを使う
+### Ubuntu (DEB)
+
+#### ビルド済みパッケージを使う
 
 [Releases](../../../releases)から`.deb`パッケージをダウンロードしてインストールします。
 
@@ -98,7 +103,7 @@ sudo apt update
 sudo apt install ./mcsoc_X.X.X-1_all.deb
 ```
 
-### ソースからビルドする
+#### ソースからビルドする
 
 ```bash
 # リポジトリをクローン
@@ -111,6 +116,25 @@ dpkg-buildpackage -us -uc -b
 ```
 
 パッケージは1つ上のディレクトリに作成されます (`../mcsoc_X.X.X-1_all.deb`)。
+
+### Enterprise Linux系 (RPM)
+
+DockerはEL標準リポジトリに含まれないため、先に[Docker公式リポジトリ](https://docs.docker.com/engine/install/)を追加してから、[Releases](../../../releases)の`.rpm`をインストールします。
+
+```bash
+sudo dnf install ./mcsoc-X.X.X-1.noarch.rpm
+```
+
+ソースからビルドする場合は`sudo dnf install rpm-build`の後、`packaging/rpm/build_rpm.sh`を実行します (親ディレクトリに作成されます)。
+
+### MCSOCの更新 (1.2.1以降)
+
+```bash
+mcsoc self-update --check   # 新しいバージョンの確認
+sudo mcsoc self-update      # GitHub Releasesから取得し、検証してインストール
+```
+
+1.2.0からの更新は、一度だけパッケージを手動でインストールしてください。
 
 ### 実行できるユーザー
 

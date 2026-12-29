@@ -166,6 +166,17 @@ case "$1" in
 esac
 mc_init
 
+# Operation log: one line per command with its result
+MC_CMDLINE="mcsoc $*"
+trap 'mc_log INFO "command: $MC_CMDLINE -> exit=$?"' EXIT
+
+cmd_log () {
+    local n="${1:-30}"
+    [[ "$n" =~ ^[0-9]{1,6}$ ]] || die "Usage: mcsoc log [LINES]"
+    [ -f "$MCSOC_LOG_FILE" ] || { echo "No log yet"; return 0; }
+    tail -n "$n" "$MCSOC_LOG_FILE"
+}
+
 case "$1" in
     start )       cmd_start   "$2" ;;
     stop )        cmd_stop    "$2" ;;
@@ -178,7 +189,11 @@ case "$1" in
     image )       shift; "$MCSOC_SCRIPTS/image_mcsoc.sh" "$@" ;;
     migrate )     "$MCSOC_SCRIPTS/migrate_mcsoc.sh" "$2" ;;
     jump )        cmd_jump "$2" ;;
-    backup )      "$MCSOC_SCRIPTS/backup_mcsoc.sh" "$2" "$3" ;;
+    backup )      [ $# -le 3 ] || die "Too many arguments. Usage: mcsoc backup {full|instant} NAME"
+                  "$MCSOC_SCRIPTS/backup_mcsoc.sh" "$2" "$3" ;;
+    schedule )    "$MCSOC_SCRIPTS/showschedule_mcsoc.sh" "$2" ;;
+    log )         cmd_log "$2" ;;
+    self-update ) shift; "$MCSOC_SCRIPTS/selfupdate_mcsoc.sh" "$@" ;;
     update )      cmd_update "$2" "$3" ;;
     com )         cmd_com "$2" "$3" ;;
     info )        cmd_info ;;

@@ -28,12 +28,19 @@ container_exists "$NAME" || die "Not exist container: $NAME"
 [ -f "$(env_file "$NAME")" ] || die "'$NAME' was created by an older MCSOC. Run 'mcsoc migrate $NAME' first."
 ED=$(edition_key "$NAME")
 
+show_backup_times () {
+    [ "$(container_field "$NAME" BACKUP)" = Enable ] || return 0
+    echo "  FULL:       every $(full_slot_text "$(container_field "$NAME" FULL_SLOT)")"
+    echo "  INSTANT:    daily $(instant_slot_text "$(container_field "$NAME" INSTANT_SLOT)")"
+}
+
 show_settings () {
     echo "Container:    $NAME ($(container_field "$NAME" EDITION))"
     echo "Host port:    $(env_get "$NAME" HOST_PORT)"
     [ "$ED" = java ] && echo "Memory:       $(env_get "$NAME" MS_JAVA_MEM)"
     echo "Auto-start:   $([ "$(env_get "$NAME" RESTART_PARAM)" = "no" ] && echo no || echo yes)"
     echo "Backup:       $(container_field "$NAME" BACKUP)"
+    show_backup_times
     echo "Image update: $(container_field "$NAME" IMAGE_UPDATE)"
 }
 
@@ -82,7 +89,7 @@ set_autostart () {
 
 set_backup () {
     case "${VALUE,,}" in
-        enable|yes|y)  backup_schedule_enable "$NAME";  step SET "Scheduled backup: Enable" ;;
+        enable|yes|y)  backup_schedule_enable "$NAME";  step SET "Scheduled backup: Enable"; show_backup_times ;;
         disable|no|n)  backup_schedule_disable "$NAME"; step SET "Scheduled backup: Disable" ;;
         *) die "Usage: mcsoc set $NAME backup enable|disable" ;;
     esac

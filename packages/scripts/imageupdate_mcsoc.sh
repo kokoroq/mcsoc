@@ -30,7 +30,8 @@ FORCE=0
 
 # Only one image update at a time
 mkdir -p "$MCSOC_LOCK_DIR"
-exec {IMG_LOCK_FD}>"$MCSOC_LOCK_DIR/_image_update.lock" || die "Cannot open the lock file"
+[ -L "$MCSOC_LOCK_DIR/_image_update.lock" ] && rm -f "$MCSOC_LOCK_DIR/_image_update.lock"
+exec {IMG_LOCK_FD}>>"$MCSOC_LOCK_DIR/_image_update.lock" || die "Cannot open the lock file"
 flock -n "$IMG_LOCK_FD" || die "Another image update is running"
 
 enabled_editions () {

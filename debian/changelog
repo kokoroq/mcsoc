@@ -1,3 +1,24 @@
+mcsoc (1.2.1-1) noble; urgency=high
+
+  * New: RPM package for RHEL family distributions (packaging/rpm).
+  * New: "mcsoc self-update" updates MCSOC from GitHub Releases (the package
+    is verified by its SHA-256 checksum before it is installed).
+  * New: operation log /var/log/mcsoc/mcsoc.log, "mcsoc log".
+  * New: "mcsoc schedule" shows the backup times and the next runs.
+  * Backup: the container name must match the database exactly.
+  * Security: user.conf / remote.conf (group-writable) are no longer executed;
+    this allowed a member of the "mcsoc" group to run code as root via cron.
+  * Security: validate database values before the scheduler uses them; do not
+    follow symbolic links when writing files; keep the Bedrock backup file
+    list inside the copy; validate the version read from a backup (SQL);
+    compose ignores a data directory / user changed in .env; https only for
+    "mcsoc update online".
+  * Containers use the time zone of the host (was: Asia/Tokyo). Run
+    "mcsoc recreate NAME" to apply it to an existing container.
+  * Fix: logrotate refused to rotate the group-writable log directories.
+
+ -- kokoroq <85012304+kokoroq@users.noreply.github.com>  Mon, 28 Dec 2026 12:00:00 +0900
+
 mcsoc (1.2.0-1) noble; urgency=medium
 
   * Container architecture: one shared runtime image per edition

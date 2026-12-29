@@ -26,8 +26,9 @@ KIND="$1"
 NAME="$2"
 TIME=$(date "+%Y%m%d_%H%M%S")
 
-[ -n "$NAME" ] || die "Usage: $0 {full|instant} NAME"
-container_exists "$NAME" || die "Not exist container: $NAME"
+case "$KIND" in full|instant) ;; *) die "Usage: mcsoc backup {full|instant} NAME" ;; esac
+[ -n "$NAME" ] || die "Usage: mcsoc backup {full|instant} NAME"
+require_container "$NAME"       # before anything is created for this name
 lock_container "$NAME"
 
 ED=$(edition_key "$NAME")
@@ -55,7 +56,7 @@ full_backup () {
 
     step BACKUP "Start FULL backup"
     fix_perms_root "$DATA_DIR"
-    echo "$VERSION_INFO" > "$DATA_DIR/version_info.txt"
+    write_line "$DATA_DIR/version_info.txt" "$VERSION_INFO"
     tar -C "$MCSOC_DATA_ROOT" -czf "$out.part" \
         --exclude='bedrock-server-*.zip' \
         --transform "s,^$NAME/,$out_dir/," --transform "s,^$NAME\$,$out_dir," \
@@ -97,7 +98,11 @@ truncate_to_query () { # TMP_DIR LIST
     IFS=',' read -ra items <<< "$2"
     for item in "${items[@]}"; do
         item="${item# }"; path="${item%:*}"; len="${item##*:}"
-        [[ "$len" =~ ^[0-9]+$ ]] && [ -f "$1/worlds/$path" ] && truncate -s "$len" "$1/worlds/$path"
+        # the list comes from the server console: stay inside the copied worlds
+        case "/$path/" in */../*) continue ;; esac
+        [[ "$len" =~ ^[0-9]+$ ]] && [ -f "$1/worlds/$path" ] && [ ! -L "$1/worlds/$path" ] \
+            && [[ "$(realpath "$1/worlds/$path")" = "$(realpath "$1")"/worlds/* ]] \
+            && truncate -s "$len" "$1/worlds/$path"
     done
 }
 
@@ -149,8 +154,12 @@ instant_backup () {
     echo "========================================================================="
 }
 
+[ "$(container_state "$NAME")" = "absent" ] \
+    && warn "'$NAME' is in the MCSOC database but has no Docker container (see: mcsoc recreate $NAME)"
+
+mc_log INFO "backup start: $KIND $NAME"
 case $KIND in
     full )    full_backup ;;
     instant ) instant_backup ;;
-    * )       die "Invalid argument. Usage: $0 {full|instant} NAME" ;;
 esac
+mc_log INFO "backup finished: $KIND $NAME"

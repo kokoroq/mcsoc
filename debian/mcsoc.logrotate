@@ -1,4 +1,5 @@
 /var/log/mcsoc/*.log /var/log/mcsocremote/*.log {
+    su mcsoc mcsoc
     weekly
     rotate 8
     missingok

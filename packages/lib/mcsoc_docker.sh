@@ -20,6 +20,11 @@ source /opt/mcsoc/lib/mcsoc_common.sh
 mc_compose () {
     local name="$1" ed; shift
     ed=$(edition_key "$name") || die "Unknown edition for container: $name"
+    # Variables of the environment win over the .env file (which the group can edit):
+    # the data directory and the user of the container cannot be redirected there.
+    CONTAINER_NAME="$name" HOST_DATA_DIR="$MCSOC_DATA_ROOT/$name" MCSOC_IMAGE="$MCSOC_IMAGE_REPO/$ed:latest" \
+    MCSOC_UID="$(id -u "$MCSOC_USER")" MCSOC_GID="$(id -g "$MCSOC_USER")" \
+    MCSOC_TZ="$(container_timezone "$name")" \
     docker compose -p "pj-$name" \
         -f "$MCSOC_DOCKER_DIR/compose/$ed.yaml" \
         --env-file "$(env_file "$name")" "$@"
@@ -133,7 +138,7 @@ fix_perms_root () { # PATH...
         if [ "$(id -u)" -eq 0 ]; then fix_perms "$p"; continue; fi
         img=$(any_image) || { warn "No MCSOC image: cannot repair the permissions of $p (run it as root: sudo mcsoc fix-perms)"; return 1; }
         gid=$(id -g "$MCSOC_USER")
-        docker run --rm --user 0 --entrypoint /bin/sh -e "MCSOC_GID=$gid" -v "$p":/data "$img" \
+        docker run --rm --user 0 --security-opt label=disable --entrypoint /bin/sh -e "MCSOC_GID=$gid" -v "$p":/data "$img" \
             -c 'chgrp -R "$MCSOC_GID" /data && chmod -R g+rwX,o-rwx /data && find /data -type d -exec chmod g+s {} +' \
             || { warn "Could not repair the permissions of $p"; return 1; }
     done

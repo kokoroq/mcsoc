@@ -79,6 +79,8 @@ mcsoc backup full my_server
     - **INSTANT**: Everyday / One run between 3:00 and 5:50 am.
 <br>
 
+`mcsoc schedule [NAME]` shows when each server is backed up and the next run of each backup (host time). `mcsoc backup` only accepts a name that matches the database exactly (case sensitive).
+
 ## Status
 - To check the status of MCSOC, use the `mcsoc -s` command.
 ```bash:
@@ -132,6 +134,12 @@ mcsocremote com my_server "say HELLO!"
 ```
 <br>
 
+`self-update` is not available through `mcsocremote`: log in to the host and run it there.
+
+## Time zone
+
+Containers use the time zone of the host. It is applied when a container is created, so run `mcsoc recreate NAME` after upgrading or after changing the host's time zone. To use another zone for one container, add `MCSOC_TZ=Europe/London` to `/var/lib/mcsoc/mcsoc_archive/NAME/.env` and recreate it.
+
 ## Permissions
 
 Who may run MCSOC, and how to add an operator, is described in [Installation](../README.md#who-can-run-mcsoc). The rest of the permission model is here.
@@ -159,6 +167,10 @@ mcsoc fix-perms my_server      # one server (or: mcsoc fix-perms  for everything
 | `/opt/mcsoc` | Scripts, libraries and the image / compose definitions (owned by root) |
 
 ## Logs
+
+`/var/log/mcsoc/mcsoc.log` records every `mcsoc` command (time, user, result), errors, backups and self-updates. Show it with `mcsoc log [LINES]`.
+
+> The `mcsoc` group can change MCSOC's settings and data (and its members are normally in the `docker` group): treat its members as administrators of the host. The log is not tamper-proof against them.
 
 | File | Content |
 |---|---|

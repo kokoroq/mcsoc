@@ -20,6 +20,7 @@ mc_init
 
 LOG="$MCSOC_LOG_DIR/scheduler.log"
 mkdir -p "$MCSOC_LOG_DIR"
+[ -L "$LOG" ] && rm -f "$LOG"     # runs as root: never write through a link
 
 read -r NOW_MIN NOW_HOUR NOW_DOW <<< "${MCSOC_SCHEDULE_NOW:-$(date '+%-M %-H %u')}"
 
@@ -43,6 +44,10 @@ run_backup () { # KIND NAME
 
 while IFS='|' read -r name full_slot instant_slot; do
     [ -n "$name" ] || continue
+    # the database is group-writable: check the values before root calculates with them
+    valid_name "$name" || { log "ERROR invalid container name in the database"; continue; }
+    valid_slot "$full_slot" "$SLOTS_FULL" || full_slot=""
+    valid_slot "$instant_slot" "$SLOTS_INSTANT" || instant_slot=""
     if [ -n "$full_slot" ] && due "$(slot_full "$full_slot")"; then
         run_backup full "$name" &
     fi

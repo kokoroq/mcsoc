@@ -34,7 +34,7 @@ _mcsoc () {
 
     case $cword  in
         1)
-            COMPREPLY=($(compgen -W 'create start stop restart rm recreate set image migrate jump backup update com cache-clear fix-perms info -s --stat -v -h' -- "$cur")) 
+            COMPREPLY=($(compgen -W 'create start stop restart rm recreate set image migrate jump backup update com cache-clear fix-perms info schedule log self-update -s --stat -v -h' -- "$cur")) 
             return
             ;;
         2)
@@ -63,7 +63,11 @@ _mcsoc () {
                     COMPREPLY=($(compgen -W "${READ_CONTAINER[*]}" -- "$cur"))
                     return
                     ;;
-                recreate|migrate|set)
+                self-update)
+                    COMPREPLY=($(compgen -W '--check -y' -- "$cur"))
+                    return
+                    ;;
+                recreate|migrate|set|schedule)
                     func_read_contname
                     COMPREPLY=($(compgen -W "all ${READ_CONTAINER[*]}" -- "$cur"))
                     return

@@ -46,15 +46,75 @@ IMAGE_UPDATE_WEEKDAY=7
 IMAGE_UPDATE_HOUR=2
 IMAGE_UPDATE_MINUTE=0
 IMAGE_KEEP=3
-# shellcheck source=/dev/null
-[ -r /etc/mcsoc/.config/user.conf ] && source /etc/mcsoc/.config/user.conf
+
+# SECURITY: the settings files are writable by the 'mcsoc' group and are read by
+# root (cron). They are therefore PARSED as data and never sourced/executed.
+conf_get () { # FILE KEY : print the value of the last "KEY=value" line; fails if there is none
+    local line v="" found=1
+    [ -r "$1" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*$2=(.*)$ ]] || continue
+        v="${BASH_REMATCH[1]}"; found=0
+        if   [[ "$v" =~ ^\"([^\"]*)\" ]]; then v="${BASH_REMATCH[1]}"
+        elif [[ "$v" =~ ^\'([^\']*)\' ]]; then v="${BASH_REMATCH[1]}"
+        else v="${v%%[[:space:]]*}"
+        fi
+    done < "$1"
+    [ $found -eq 0 ] && printf '%s\n' "$v"
+}
+
+load_user_conf () {
+    local f=/etc/mcsoc/.config/user.conf key v
+    for key in FULL_BACKUP_ROTATE INSTANT_BACKUP_ROTATE LOG_ROTATE STOP_ANNOUNCE_SECONDS \
+               BACKUP_ANNOUNCE_SECONDS UPDATE_BACKUP_ROTATE IMAGE_KEEP; do
+        v=$(conf_get "$f" "$key") || continue
+        if [[ "$v" =~ ^[0-9]{1,6}$ ]]; then printf -v "$key" '%d' "$((10#$v))"
+        else echo "[WARN]  $f: $key is not a number. Using ${!key}." >&2
+        fi
+    done
+    # validated by the scheduler (which reports invalid values)
+    for key in IMAGE_UPDATE_WEEKDAY IMAGE_UPDATE_HOUR IMAGE_UPDATE_MINUTE; do
+        v=$(conf_get "$f" "$key") && printf -v "$key" '%s' "$v"
+    done
+    return 0
+}
+load_user_conf
 
 #--------------------------------------------------------------------#
 # Messages
 #--------------------------------------------------------------------#
-die  () { echo "[ERROR] $*" >&2; exit 1; }
+die  () { echo "[ERROR] $*" >&2; mc_log ERROR "$*"; exit 1; }
 warn () { echo "[WARN]  $*" >&2; }
 step () { printf '%-10s %s\n' "[$1]" "$2"; }       # step TAG "message"
+
+#--------------------------------------------------------------------#
+# Operation log of MCSOC itself (/var/log/mcsoc/mcsoc.log, logrotate)
+# Never fails the caller. Control characters are removed (log forging).
+#--------------------------------------------------------------------#
+MCSOC_LOG_FILE="$MCSOC_LOG_DIR/mcsoc.log"
+
+mc_log () { # LEVEL MESSAGE
+    local level="$1" user msg
+    shift
+    [ -d "$MCSOC_LOG_DIR" ] && [ ! -L "$MCSOC_LOG_FILE" ] || return 0
+    user=$(id -un 2>/dev/null)
+    [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "$user" ] && user="$user(sudo:$SUDO_USER)"
+    msg="${*//[[:cntrl:]]/ }"
+    { ( umask 007; printf '%s %-5s user=%s pid=%s %s\n' "$(date '+%F %T')" "$level" \
+            "${user//[[:cntrl:][:space:]]/}" "$$" "$msg" >> "$MCSOC_LOG_FILE" ); } 2>/dev/null
+    return 0
+}
+
+# Replace FILE by one line of TEXT without following a symbolic link. The data
+# directory is writable by the Minecraft server, and root writes into it too.
+write_line () { # FILE TEXT
+    local tmp
+    tmp=$(mktemp "$(dirname "$1")/.mcsoc.XXXXXX") || return 1
+    printf '%s\n' "$2" > "$tmp" && chmod 660 "$tmp" && mv -fT "$tmp" "$1" && return 0
+    rm -f "$tmp"
+    return 1
+}
 
 # The ONLY place where the version is read: written by debian/rules from
 # debian/changelog when the package is built.
@@ -106,6 +166,7 @@ fix_perms () {
 # Container names are used in SQL, paths and Docker names: keep them strict.
 valid_name    () { [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_]{0,62}$ ]]; }
 valid_version () { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
+valid_version_text () { [[ "$1" =~ ^[A-Za-z0-9._\ -]{1,64}$ ]]; }   # also "NO DATA"
 
 db () { sqlite3 "$MCSOC_DB" "$@"; }
 
@@ -115,6 +176,17 @@ container_exists () {
 }
 
 container_names () { db "select NAME from container order by ID;"; }
+
+# Stop unless NAME is exactly (case sensitive) a container registered in the DB
+require_container () { # NAME
+    local names hint
+    names=$(container_names) || die "Cannot read the MCSOC database: $MCSOC_DB"
+    valid_name "$1" && grep -qxF -- "$1" <<< "$names" && return 0
+    hint=$(grep -ixF -- "$1" <<< "$names" | head -n 1)
+    [ -n "$hint" ] && echo "        Did you mean '$hint'? (names are case sensitive)" >&2
+    echo "        Registered containers: $(paste -sd' ' <<< "${names:-(none)}")" >&2
+    die "Container name '$1' is not in the MCSOC database"
+}
 
 # container_field NAME COLUMN
 container_field () { db "select \"$2\" from container where NAME = '$1';"; }
@@ -138,7 +210,9 @@ state_set () { db "insert into state(KEY, VALUE) values('$1', '$2') on conflict(
 #--------------------------------------------------------------------#
 lock_container () {
     mkdir -p "$MCSOC_LOCK_DIR"
-    exec {MC_LOCK_FD}>"$MCSOC_LOCK_DIR/$1.lock" || die "Cannot open the lock file for '$1'"
+    # never truncate and never follow a link: the directory is group-writable
+    [ -L "$MCSOC_LOCK_DIR/$1.lock" ] && rm -f "$MCSOC_LOCK_DIR/$1.lock"
+    exec {MC_LOCK_FD}>>"$MCSOC_LOCK_DIR/$1.lock" || die "Cannot open the lock file for '$1'"
     flock -n "$MC_LOCK_FD" || die "Another MCSOC operation is running for '$1'. Try again later."
 }
 
@@ -158,6 +232,24 @@ slot_full () {      # SLOT -> "MINUTE HOUR WEEKDAY(1=Mon..7=Sun)"
 slot_instant () {   # SLOT -> "MINUTE HOUR *"
     local n=$(( $1 - 1 ))
     echo "$(( (n % 6) * 10 )) $(( 3 + n / 6 )) *"
+}
+
+valid_slot () { [[ "$1" =~ ^[1-9][0-9]?$ ]] && [ "$1" -le "$2" ]; }   # SLOT MAX
+
+DAY_NAMES=(- Mon Tue Wed Thu Fri Sat Sun)
+
+# Human readable times. SLOT -> "Mon 06:00" / "03:10" ("-" = none)
+full_slot_text () {
+    local m h w
+    valid_slot "$1" "$SLOTS_FULL" || { echo "-"; return; }
+    read -r m h w <<< "$(slot_full "$1")"
+    printf '%s %02d:%02d\n' "${DAY_NAMES[$w]}" "$h" "$m"
+}
+instant_slot_text () {
+    local m h w
+    valid_slot "$1" "$SLOTS_INSTANT" || { echo "-"; return; }
+    read -r m h w <<< "$(slot_instant "$1")"
+    printf '%02d:%02d\n' "$h" "$m"
 }
 
 # next_slot STATE_KEY MAX : print the slot to use, then advance the counter (round robin)
@@ -180,6 +272,28 @@ backup_schedule_disable () {
 }
 
 #--------------------------------------------------------------------#
+# Time zone
+valid_timezone () { [[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]]; }
+
+# IANA name of the host's time zone (/etc/localtime is what the host really uses;
+# /etc/timezone can be stale and does not exist on RHEL). Falls back to UTC.
+# shellcheck disable=SC2120  # the paths are only given by the tests
+host_timezone () { # [LOCALTIME_PATH] [TIMEZONE_FILE]
+    local tz="" target
+    target=$(readlink -f "${1:-/etc/localtime}" 2>/dev/null)
+    if [[ "$target" = */zoneinfo/* ]]; then tz="${target##*/zoneinfo/}"
+    else read -r tz 2>/dev/null < "${2:-/etc/timezone}"
+    fi
+    valid_timezone "$tz" || tz="UTC"
+    echo "$tz"
+}
+
+# Time zone of a container: MCSOC_TZ of its .env if set, otherwise the host's
+container_timezone () { # NAME
+    local tz; tz=$(env_get "$1" MCSOC_TZ)
+    valid_timezone "$tz" && echo "$tz" || host_timezone
+}
+
 # Per-server settings file (.env, read by docker compose)
 #--------------------------------------------------------------------#
 env_file () { echo "$MCSOC_ARCHIVE/$1/.env"; }

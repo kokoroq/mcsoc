@@ -21,7 +21,7 @@ _mcsocremote () {
 
     case $cword  in
         1)
-            COMPREPLY=($(compgen -W 'create start stop restart rm recreate set image migrate jump backup update com cache-clear fix-perms info -s --stat -v -vr -h -hm --setup-key' -- "$cur")) 
+            COMPREPLY=($(compgen -W 'create start stop restart rm recreate set image migrate jump backup update com cache-clear fix-perms info schedule log -s --stat -v -vr -h -hm --setup-key' -- "$cur")) 
             return
             ;;
         2)

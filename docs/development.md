@@ -25,10 +25,22 @@ mcsoc/
 
 ## Build the package
 
+### DEB
+
 ```bash
 sudo apt install debhelper dpkg-dev
 dpkg-buildpackage -us -uc -b      # ../mcsoc_X.X.X-1_all.deb
 ```
+
+### RPM
+
+```bash
+packaging/rpm/build_rpm.sh      # ../mcsoc-X.X.X-1.noarch.rpm
+```
+
+## Release
+
+`mcsoc self-update` reads the latest GitHub release: tag `vX.Y.Z`, assets `mcsoc_X.Y.Z-1_all.deb` and `mcsoc-X.Y.Z-1.noarch.rpm`. The SHA-256 digest of GitHub is used (or a `SHA256SUMS` asset).
 
 ## Version
 

@@ -50,9 +50,10 @@ func_online_download () {
     local url app_file
     if [ "$ED" = "be" ]; then
         read -rp "Enter the 'URL' of the Minecraft Bedrock server application > " url
+        [[ "$url" = https://* ]] || die "Only https:// URLs are accepted"
         echo "Now Downloading..."
         # minecraft.net rejects wget's default User-Agent (HTTP 403)
-        wget -v -P "$NEW_DIR" --user-agent="Mozilla/5.0" "$url"
+        wget -v -P "$NEW_DIR" --user-agent="Mozilla/5.0" -- "$url"
         app_file=$(find "$NEW_DIR" -maxdepth 1 -name 'bedrock-server-*.zip' 2>/dev/null | head -n 1)
         [ -n "$app_file" ] || download_failed
         echo "Download successfully!"
@@ -61,8 +62,9 @@ func_online_download () {
         read -rp "Enter the version to download new minecraft server application > " VERSION_NAME
         valid_version "$VERSION_NAME" || die "Invalid version string: '$VERSION_NAME'"
         read -rp "Enter the 'URL' of the Minecraft Java server application > " url
+        [[ "$url" = https://* ]] || die "Only https:// URLs are accepted"
         echo "Now Downloading..."
-        wget -v -O "$NEW_DIR/server.jar" "$url"
+        wget -v -O "$NEW_DIR/server.jar" -- "$url"
         [ -s "$NEW_DIR/server.jar" ] || download_failed
         echo "Download successfully!"
     fi
@@ -117,7 +119,7 @@ build_bedrock_tree () { # STAGE_DIR
     echo "- Restore server data"
     for f in allowlist.json permissions.json server.properties; do
         if [ -f "$DATA_DIR/$f" ]; then
-            cp -f "$DATA_DIR/$f" "$stage/$f" || return 1
+            cp -fP "$DATA_DIR/$f" "$stage/$f" || return 1
         else
             echo "[WARN] $f was not found in the old server. Using the default one."
         fi
@@ -212,7 +214,7 @@ func_update () {
 
     # 4. Version info (file + DB, only after everything succeeded)
     echo "- Add version info"
-    echo "$VERSION_NAME" > "$DATA_DIR/version_info.txt"
+    write_line "$DATA_DIR/version_info.txt" "$VERSION_NAME"
     db "update container set VERSION = '$VERSION_NAME' where NAME = '$CONTAINER_NAME';"
 
     # 5. Logging updated time

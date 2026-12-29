@@ -25,10 +25,22 @@ mcsoc/
 
 ## パッケージのビルド
 
+### DEB
+
 ```bash
 sudo apt install debhelper dpkg-dev
 dpkg-buildpackage -us -uc -b      # ../mcsoc_X.X.X-1_all.deb
 ```
+
+### RPM
+
+```bash
+packaging/rpm/build_rpm.sh      # ../mcsoc-X.X.X-1.noarch.rpm
+```
+
+## リリース
+
+`mcsoc self-update`はGitHubの最新リリースを参照します。タグは`vX.Y.Z`、添付ファイルは`mcsoc_X.Y.Z-1_all.deb`と`mcsoc-X.Y.Z-1.noarch.rpm`です。検証にはGitHubのSHA-256ダイジェスト (なければ`SHA256SUMS`ファイル) を使います。
 
 ## バージョン
 

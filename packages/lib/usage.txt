@@ -35,6 +35,11 @@
         cache-clear                                 Delete all old archive files (including removed server data)
         fix-perms [CONTAINER_NAME / all]            Repair the permissions of MCSOC files (all members of the group)
         info                                        Display detailed container information
+        schedule [CONTAINER_NAME]                   Display the backup times and the next runs
+        log [LINES]                                 Display the MCSOC operation log (default 30 lines)
+        self-update [--check] [-y]                  Update MCSOC itself from GitHub Releases
+                                                        --check : Only look for a new version
+                                                        -y      : Do not ask for confirmation (needs sudo)
 
     Examples:
         mcsoc create java /tmp/server.jar           Create Java server of container

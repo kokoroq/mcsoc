@@ -2,7 +2,7 @@
 ########################################################################
 # Minecraft Complex Server Operator for Container (MCSOC)
 #
-# Copyright (c) 2023-2026 kokoroq. All rights reserved.
+# Copyright (c) 2023-2026 kokoroq.
 #
 #
 #                       README - English                      
@@ -75,6 +75,9 @@ flowchart LR
 
 **Host OS**
 - Ubuntu 22.04 / 24.04 / 26.04
+- Enterprise Linux 8 or later (RHEL, AlmaLinux, Rocky Linux)
+> [!NOTE]
+> Enterprise Linux has not been validated and is therefore not supported.
 
 **Dependencies**
 - [Docker](https://www.docker.com/) with the Compose plugin
@@ -89,7 +92,9 @@ flowchart LR
 
 ## Installation
 
-### Using the prebuilt package
+### Ubuntu (DEB)
+
+#### Using the prebuilt package
 
 Download the `.deb` package from [Releases](../../releases) and install it.
 
@@ -98,7 +103,7 @@ sudo apt update
 sudo apt install ./mcsoc_X.X.X-1_all.deb
 ```
 
-### Building from source
+#### Building from source
 
 ```bash
 # Clone the repository
@@ -111,6 +116,25 @@ dpkg-buildpackage -us -uc -b
 ```
 
 The package is created in the parent directory (`../mcsoc_X.X.X-1_all.deb`).
+
+### Enterprise Linux family (RPM)
+
+Docker is not part of the EL repositories: add the [Docker official repository](https://docs.docker.com/engine/install/) first, then install the `.rpm` from [Releases](../../releases).
+
+```bash
+sudo dnf install ./mcsoc-X.X.X-1.noarch.rpm
+```
+
+To build it from source: `sudo dnf install rpm-build`, then `packaging/rpm/build_rpm.sh` (the package is created in the parent directory).
+
+### Updating MCSOC (1.2.1 or later)
+
+```bash
+mcsoc self-update --check   # is there a new version?
+sudo mcsoc self-update      # download from GitHub Releases, verify and install
+```
+
+Upgrading from 1.2.0 has to be done once by hand with the package.
 
 ### Who can run MCSOC
 

@@ -12,14 +12,30 @@
 
 # shellcheck source=../lib/mcsoc_common.sh
 source /opt/mcsoc/lib/mcsoc_common.sh
-# shellcheck source=/dev/null
-source /etc/mcsoc/.config/remote.conf
+
+# remote.conf is group-writable: read it as data, never execute it
+load_remote_conf () {
+    local key v f=/etc/mcsoc/.config/remote.conf
+    REMOTE_HOST="" REMOTE_USER="" SSHKEY_PUB="" SSHKEY_PRIVATE="" SSH_PORT=""
+    for key in REMOTE_HOST REMOTE_USER SSHKEY_PUB SSHKEY_PRIVATE SSH_PORT; do
+        v=$(conf_get "$f" "$key") || continue
+        # shellcheck disable=SC2016,SC2088  # the literal text "~" / "$HOME" is replaced on purpose
+        case "$v" in
+            '~/'*)      v="$HOME/${v#??}" ;;
+            '$HOME/'*)  v="$HOME/${v#'$HOME/'}" ;;
+            '${HOME}/'*) v="$HOME/${v#'${HOME}/'}" ;;
+        esac
+        printf -v "$key" '%s' "$v"
+    done
+    [[ "$REMOTE_HOST" != -* && "$REMOTE_USER" != -* ]] || die "Invalid REMOTE_HOST / REMOTE_USER"
+    [[ -z "$SSH_PORT" || "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "Invalid SSH_PORT"
+}
 
 REMOTE_LOG_DIR="/var/log/mcsocremote"
 REMOTE_LOG="$REMOTE_LOG_DIR/mcsocremote.log"     # rotated by logrotate
 
 # Commands accepted by the remote 'mcsoc' ('image' and 'set' take sub-arguments)
-REMOTE_COMMANDS=" start stop restart create rm recreate set image migrate jump backup update com cache-clear fix-perms info -s --stat -v -h "
+REMOTE_COMMANDS=" start stop restart create rm recreate set image migrate jump backup update com cache-clear fix-perms info schedule log -s --stat -v -h "
 
 usage () {
     cat << EOF2
@@ -46,6 +62,7 @@ EOF2
 
 check_config () {
     local empty=() v
+    load_remote_conf
     for v in REMOTE_HOST REMOTE_USER SSHKEY_PUB SSHKEY_PRIVATE SSH_PORT; do
         [ -z "${!v}" ] && empty+=("$v")
     done
@@ -112,6 +129,8 @@ case $1 in
     -hm ) cat "$MCSOC_LIB/usage.txt"; exit 0 ;;
     -vr ) echo "MCSOC Remote Control Client $(mc_version)"; exit 0 ;;
 esac
+
+[ "$1" != "self-update" ] || die "self-update cannot be run remotely. Log in to the host and run: sudo mcsoc self-update"
 
 mc_init
 check_config

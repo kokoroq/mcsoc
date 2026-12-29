@@ -26,7 +26,7 @@ services:
     ports:
       - "${HOST_PORT:?HOST_PORT is required}:25565"
     environment:
-      TZ: "${MCSOC_TZ:-Asia/Tokyo}"
+      TZ: "${MCSOC_TZ:-UTC}"
       MS_JAVA_MEM: "${MS_JAVA_MEM:-1024M}"
     volumes:
-      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/java"
+      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/java:z"   # z: SELinux label (RHEL), ignored elsewhere

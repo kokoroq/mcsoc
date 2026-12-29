@@ -273,6 +273,87 @@ check "lock files are group-writable"                     bash -c "for f in /var
 check "the code stays root-owned and read-only for the group" bash -c "test -z \"\$(find /opt/mcsoc -not -user root -o -perm -020 | head -1)\""
 check "settings are group-writable (operators configure MCSOC)" test "$(stat -c '%G %a' /etc/mcsoc/.config/user.conf)" = "mcsoc 664"
 
+section "security: group-writable files are data, never code"
+cp /etc/mcsoc/.config/user.conf /tmp/user.conf.bak; rm -f /tmp/pwned
+echo 'IMAGE_KEEP=$(touch /tmp/pwned)' >> /etc/mcsoc/.config/user.conf
+echo 'touch /tmp/pwned' >> /etc/mcsoc/.config/user.conf
+rootrun mcsoc info >/dev/null 2>&1; rootrun /opt/mcsoc/scripts/schedule_mcsoc.sh >/dev/null 2>&1
+check_not "user.conf is not executed"                test -e /tmp/pwned
+cp /tmp/user.conf.bak /etc/mcsoc/.config/user.conf
+cp /etc/mcsoc/.config/remote.conf /tmp/remote.conf.bak
+echo 'REMOTE_HOST=$(touch /tmp/pwned)' >> /etc/mcsoc/.config/remote.conf
+rootrun mcsocremote info >/dev/null 2>&1
+check_not "remote.conf is not executed"              test -e /tmp/pwned
+cp /tmp/remote.conf.bak /etc/mcsoc/.config/remote.conf
+sql "insert into container(NAME,EDITION,'HOST PORT',BACKUP,FULL_SLOT) values('t_evil','Java',1,'Enable','x[\$(touch /tmp/pwned)]')"
+rootrun env MCSOC_SCHEDULE_NOW="0 6 1" /opt/mcsoc/scripts/schedule_mcsoc.sh >/dev/null 2>&1
+check_not "a crafted slot in the DB is not evaluated" test -e /tmp/pwned
+sql "delete from container where NAME='t_evil'"
+echo keep > /tmp/victim; ln -sfn /tmp/victim /var/lib/mcsoc/data/t_java/version_info.txt
+as testop mcsoc backup full t_java >/dev/null 2>&1
+check "backup does not write through a symlink in the data directory" grep -qx keep /tmp/victim
+
+section "backup: the name must match the database"
+check_not "wrong case is refused"                    as testop mcsoc backup full T_JAVA
+check "...with a hint"                               bash -c "runuser -u testop -- env PATH=$HERE/shim:/usr/bin:/bin mcsoc backup full T_JAVA 2>&1 | grep -q \"Did you mean 't_java'\""
+check_not "no directory is created for a wrong name" test -e /backup/ms/T_JAVA
+check_not "extra arguments are refused"              as testop mcsoc backup full t_java t_be
+
+section "schedule / log"
+sql "update container set BACKUP='Enable', FULL_SLOT=8, INSTANT_SLOT=7 where NAME='t_java'"
+check "schedule shows readable times"                bash -c "runuser -u testop -- env PATH=$HERE/shim:/usr/bin:/bin mcsoc schedule t_java | grep -Eq 't_java +Tue 06:00 +Tue [0-9/]+ 06:00 +04:00'"
+check_not "schedule of an unknown container fails"   as testop mcsoc schedule nothing
+check "the operation log records commands"           grep -q "command: mcsoc schedule nothing -> exit=1" /var/log/mcsoc/mcsoc.log
+check "mcsoc log shows it"                           bash -c "runuser -u testop2 -- env PATH=$HERE/shim:/usr/bin:/bin mcsoc log 5 | grep -q 'command:'"
+check "log is group rw, closed to others"            test "$(stat -c '%G %a' /var/log/mcsoc/mcsoc.log)" = "mcsoc 660"
+
+section "self-update (GitHub is simulated by a fake wget)"
+SU=/tmp/su; rm -rf $SU; mkdir -p $SU/bin $SU/pkg/DEBIAN; chmod 755 $SU $SU/bin
+cur=$(cut -d- -f1 /opt/mcsoc/VERSION); new=9.9.9
+printf 'Package: mcsoc\nVersion: %s-1\nArchitecture: all\nMaintainer: t\nDescription: t\n' $new > $SU/pkg/DEBIAN/control
+dpkg-deb -b $SU/pkg $SU/mcsoc_${new}-1_all.deb >/dev/null
+sum=$(sha256sum $SU/mcsoc_${new}-1_all.deb | cut -d' ' -f1)
+release () { # TAG DIGEST URL_PREFIX
+    printf '{"tag_name":"%s","assets":[{"name":"mcsoc_%s-1_all.deb","browser_download_url":"%s/mcsoc_%s-1_all.deb","digest":"sha256:%s"}]}' "$1" $new "$3" $new "$2" > $SU/release.json; }
+cat > $SU/bin/wget <<EOS
+#!/bin/bash
+out=""; while [ \$# -gt 0 ]; do [ "\$1" = -O ] && out="\$2"; url="\$1"; shift; done
+case "\$url" in */releases/latest) cp $SU/release.json "\$out" ;; *) cp $SU/mcsoc_${new}-1_all.deb "\$out" ;; esac
+EOS
+printf '#!/bin/sh\necho "$@" >> %s/apt.log\n' $SU > $SU/bin/apt-get; chmod 755 $SU/bin/*
+GOOD=https://github.com/kokoroq/mcsoc/releases/download/v$new
+upd () { env PATH="$SU/bin:/usr/bin:/bin:/usr/sbin:/sbin" mcsoc self-update "$@"; }
+release v$cur $sum $GOOD
+check "same version: up to date"                     bash -c "PATH=$SU/bin:\$PATH mcsoc self-update -y | grep -q 'up to date'"
+release v$new $sum $GOOD
+check "--check reports the new version"              bash -c "PATH=$SU/bin:\$PATH mcsoc self-update --check | grep -q 'new version'"
+check_not "installing needs root"                    runuser -u testop -- env PATH=$SU/bin:/usr/bin:/bin mcsoc self-update -y
+release v$new $(printf '0%.0s' {1..64}) $GOOD
+check_not "checksum mismatch is refused"             upd -y
+release v$new $sum https://example.com/x
+check_not "foreign download URL is refused"          upd -y
+check_not "...nothing was installed so far"          test -e $SU/apt.log
+release v$new $sum $GOOD
+check "a verified package is installed with one command" upd -y
+check "...through apt"                               grep -q "install -y .*mcsoc_${new}-1_all.deb" $SU/apt.log
+
+section "time zone: containers follow the host"
+TZT=/tmp/tzt; rm -rf $TZT; mkdir -p $TZT/bin
+printf '#!/bin/sh\necho "$MCSOC_TZ" > %s/tz\n' $TZT > $TZT/bin/docker; chmod 755 $TZT/bin/docker
+tzlib () { bash -c "source /opt/mcsoc/lib/mcsoc_common.sh; source /opt/mcsoc/lib/mcsoc_docker.sh; $1"; }
+ln -s /usr/share/zoneinfo/Europe/London $TZT/localtime
+check "name is taken from /etc/localtime"            test "$(tzlib "host_timezone $TZT/localtime")" = Europe/London
+echo America/New_York > $TZT/timezone
+check "fallback: /etc/timezone"                      test "$(tzlib "host_timezone $TZT/none $TZT/timezone")" = America/New_York
+check "fallback: UTC"                                test "$(tzlib "host_timezone $TZT/none $TZT/none")" = UTC
+host=$(tzlib host_timezone)
+MCSOC_TZ=Bad/Shell PATH=$TZT/bin:$PATH tzlib "mc_compose t_java config"
+check "compose gets the host time zone"              grep -qx "$host" $TZT/tz
+echo "MCSOC_TZ=Asia/Seoul" >> /var/lib/mcsoc/mcsoc_archive/t_java/.env
+PATH=$TZT/bin:$PATH tzlib "mc_compose t_java config"
+check "a zone set in .env is used"                   grep -qx Asia/Seoul $TZT/tz
+sed -i '/^MCSOC_TZ=/d' /var/lib/mcsoc/mcsoc_archive/t_java/.env
+
 section "remove"
 check "rm moves data to the trash, not delete"  bash -c "runuser -u testop2 -- env PATH=$HERE/shim:/usr/bin:/bin mcsoc rm t_java >/dev/null 2>&1; ls -d /var/lib/mcsoc/mcsoc_archive/old/t_java_data_*/world"
 check "row gone => its schedule is gone too"    test "$(sql "select count(*) from container where NAME='t_java'")" = 0
@@ -317,6 +398,9 @@ check "root can always clear the trash"                   test -z "$(ls -A /var/
 section "mcsocremote"
 check "unconfigured remote is refused with a hint"  bash -c "runuser -u testop -- env PATH=$HERE/shim:/usr/bin:/bin mcsocremote start x 2>&1 | grep -q 'remote.conf'"
 check_not "unknown command refused"             as testop mcsocremote frobnicate
+check_not "self-update is refused remotely"     as testop mcsocremote self-update
+check "...with the reason, before any SSH"      bash -c "runuser -u testop -- env PATH=$HERE/shim:/usr/bin:/bin mcsocremote self-update --check 2>&1 | grep -q 'cannot be run remotely'"
+check_not "self-update is not completed"        grep -q self-update /usr/share/bash-completion/completions/_mcsocremote
 mkdir -p /tmp/fakessh && cat > /tmp/fakessh/ssh <<'EOS'
 #!/bin/bash
 # print the command that would be run on the remote host, one argument per line

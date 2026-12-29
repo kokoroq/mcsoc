@@ -26,6 +26,6 @@ services:
     ports:
       - "${HOST_PORT:?HOST_PORT is required}:19132/udp"
     environment:
-      TZ: "${MCSOC_TZ:-Asia/Tokyo}"
+      TZ: "${MCSOC_TZ:-UTC}"
     volumes:
-      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/be"
+      - "${HOST_DATA_DIR:?HOST_DATA_DIR is required}:/opt/minecraft/be:z"   # z: SELinux label (RHEL), ignored elsewhere

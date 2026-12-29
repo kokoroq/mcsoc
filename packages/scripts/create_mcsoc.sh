@@ -152,15 +152,17 @@ deploy_data () {
     else
         tar -xzf "$APP_PATH" -C "$data" --strip-components=1 --no-same-owner || rollback
         for f in version_info.txt be_version.txt java_version.txt; do
-            if [ -s "$data/$f" ]; then VERSION_INFO=$(head -n 1 "$data/$f"); break; fi
+            if [ -s "$data/$f" ] && [ ! -L "$data/$f" ]; then VERSION_INFO=$(head -n 1 "$data/$f"); break; fi
         done
         [ "$VERSION_INFO" = "(read from the backup)" ] && VERSION_INFO="NO DATA"
         rm -f "$data/be_version.txt" "$data/java_version.txt"
+        # read from the backup file = untrusted (it goes into SQL)
+        valid_version_text "$VERSION_INFO" || { warn "Invalid version string in the backup"; VERSION_INFO="NO DATA"; }
     fi
-    echo "$VERSION_INFO" > "$data/version_info.txt"
+    write_line "$data/version_info.txt" "$VERSION_INFO" || rollback
 
     if [ "$ED" = java ] && ! grep -q '^eula=true' "$data/eula.txt" 2>/dev/null; then
-        echo "eula=true" > "$data/eula.txt"
+        write_line "$data/eula.txt" "eula=true" || rollback
     fi
     # The container runs as the service account; operators share the data by group
     fix_perms "$data"
